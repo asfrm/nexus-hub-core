@@ -17,6 +17,20 @@ import (
 	"time"
 )
 
+var bambuSlot = make(chan struct{}, 1)
+
+func ValidateTarget(kind, filename string, ams bool, mapping []int) error {
+	if kind != "MOONRAKER" && kind != "BAMBULAB" {
+		return fmt.Errorf("unsupported printer")
+	}
+	if kind == "BAMBULAB" {
+		if err := bambu.ValidateJob(filename, ams, mapping); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func Dispatch(d *db.Database, h *api.Hub, id, cluster, printer int64, auto, ams bool, mapping []int) error {
 	job, e := d.GetJobByID(id)
 	if e != nil {
@@ -37,15 +51,21 @@ func Dispatch(d *db.Database, h *api.Hub, id, cluster, printer int64, auto, ams 
 			if p.ID != printer {
 				continue
 			}
-			if p.PrinterType != "MOONRAKER" && p.PrinterType != "BAMBULAB" {
-				return fmt.Errorf("unsupported printer")
+			if err := ValidateTarget(p.PrinterType, job.Filename, ams, mapping); err != nil {
+				return err
 			}
 			if p.PrinterType == "BAMBULAB" {
-				if err := bambu.ValidateJob(job.Filename, ams, mapping); err != nil {
-					return err
+				// Acquire before reservation so an upload never waits on stale clearance.
+				select {
+				case bambuSlot <- struct{}{}:
+				default:
+					return db.ErrConflict
 				}
 			}
 			if e = d.Reserve(id, cluster, printer, auto); e != nil {
+				if p.PrinterType == "BAMBULAB" {
+					<-bambuSlot
+				}
 				return e
 			}
 			go deliver(d, h, job, p, ams, mapping)
@@ -56,6 +76,9 @@ func Dispatch(d *db.Database, h *api.Hub, id, cluster, printer int64, auto, ams 
 }
 
 func deliver(d *db.Database, h *api.Hub, j db.PrintJob, p db.Printer, ams bool, mapping []int) {
+	if p.PrinterType == "BAMBULAB" {
+		defer func() { <-bambuSlot }()
+	}
 	if err := d.Transition(j.ID, "RESERVED", "UPLOADING"); err != nil {
 		log.Printf("reserve %d: %v", j.ID, err)
 		return
@@ -109,11 +132,14 @@ func uploadToMoonraker(printerIP, filePath string) error {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	_, err = writer.CreateFormFile("file", filepath.Base(filePath))
 	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(part, file); err != nil {
+	// Buffer only the multipart framing and stream the file with a known length.
+	prefixLen := body.Len()
+	info, err := file.Stat()
+	if err != nil {
 		return err
 	}
 
@@ -125,10 +151,13 @@ func uploadToMoonraker(printerIP, filePath string) error {
 	}
 
 	url := fmt.Sprintf("http://%s/server/files/upload", printerIP)
-	req, err := http.NewRequest("POST", url, body)
+	frame := body.Bytes()
+	stream := io.MultiReader(bytes.NewReader(frame[:prefixLen]), io.LimitReader(file, info.Size()), bytes.NewReader(frame[prefixLen:]))
+	req, err := http.NewRequest("POST", url, stream)
 	if err != nil {
 		return err
 	}
+	req.ContentLength = int64(len(frame)) + info.Size()
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

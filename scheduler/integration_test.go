@@ -72,8 +72,18 @@ func TestAutoDispatch(t *testing.T) {
 		}
 	}
 	check("PENDING")
+	// A lower-wear Bambu printer cannot accept this raw G-code file.
+	must(d.AddPrinter(1, "bambu", "localhost", "BAMBULAB", "", "", "", "", "", "", ""))
+	must(d.Observe(2, "idle", ""))
+	must(d.Arm(2))
 	must(d.Arm(1))
-	s.runScheduler()
+	jobs, e := d.GetPendingJobs()
+	must(e)
+	clusters, e := d.GetClustersWithPrinters()
+	must(e)
+	if !s.tryAssignJobWithWearLeveling(jobs[0], clusters, map[int64]float64{1: 10, 2: 0}) {
+		t.Fatal("compatible printer skipped")
+	}
 	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); {
 		j, e := d.GetJobByID(1)
 		must(e)

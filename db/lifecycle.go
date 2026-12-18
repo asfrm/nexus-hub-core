@@ -132,8 +132,12 @@ func (d *Database) Observe(printer int64, state, file string) error {
 	return tx.Commit()
 }
 
+// A missed terminal event must not release a printer without confirmation.
+// Both recovery listing and resolution require the same fresh idle evidence.
+const recoverable = "(status IN ('UNCERTAIN','STARTING') OR (status='PRINTING' AND EXISTS (SELECT 1 FROM printers p JOIN observations o ON o.printer_id=p.id WHERE p.id=print_jobs.target_printer_id AND p.status='IDLE' AND o.seen>=unixepoch()-15)))"
+
 func (d *Database) Resolve(id int64) error {
-	return changed(d.Conn.Exec("UPDATE print_jobs SET status='FAILED',completed_at=? WHERE id=? AND status IN ('UNCERTAIN','STARTING')", time.Now(), id))
+	return changed(d.Conn.Exec("UPDATE print_jobs SET status='FAILED',completed_at=? WHERE id=? AND "+recoverable, time.Now(), id))
 }
 func (d *Database) Available(id int64) bool {
 	var n int
