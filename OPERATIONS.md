@@ -12,10 +12,17 @@ NEXUS_LISTEN overrides the address. Use a trusted HTTPS reverse proxy for remote
 
 ## Upgrading and recovery
 
-1. Stop other instances and ensure no jobs are active. Never run two instances against one database.
-2. NEXUS_DB defaults to hub.db. Before opening an existing database, run `./nexus-hub.exe -backup snapshot.db` in its directory. The destination must be new. Copy uploads separately while stopped. Startup normalizes missing queue metadata, creates operational tables and resets printer freshness. Existing in-flight submissions may require reconciliation.
-3. For restore, stop the application and restore the snapshot as hub.db in a fresh directory with the matching uploads, and executable. Preserve the old directory including SQLite sidecar files.
-4. Verify printer model, status, bed clearance and files before enabling scheduling.
+Stop core and confirm that no printer is active. Run these commands from the directory containing uploads. NEXUS_DB selects the database and defaults to hub.db. Use existing parent directories outside the application tree and new names for the snapshot and restore directories.
+
+```powershell
+.\nexus-hub.exe -snapshot ..\farm-backup
+.\nexus-hub.exe -verify-snapshot ..\farm-backup
+.\nexus-hub.exe -restore ..\farm-backup -into ..\farm-restored
+```
+
+The snapshot contains SQLite data, uploads and a SHA-256 manifest. Protect it like the printer credentials it contains. The manifest detects accidental changes. Restore only trusted snapshots. The API key and executables are separate. The older -backup command still copies just the database.
+
+Restore verifies checksums, queued uploads and SQLite integrity before publishing a new directory. It clears printer readiness and disables automation. To use the restored data, copy the core executable and launcher there, check that NEXUS_DB points to the restored hub.db or unset it, then start core from that directory. Preserve the old directory including sidecar files. Reconcile active or unconfirmed jobs with each printer before enabling scheduling.
 
 ## Dispatch
 

@@ -29,6 +29,10 @@ func main() {
 	// 1. Command line flags
 	isDebug := flag.Bool("debug", false, "enable debug logging")
 	versionFlag := flag.Bool("version", false, "show version information")
+	snapshot := flag.String("snapshot", "", "create offline database and uploads snapshot in a new directory")
+	verify := flag.String("verify-snapshot", "", "verify a snapshot without starting core")
+	restore := flag.String("restore", "", "snapshot directory to restore with -into")
+	into := flag.String("into", "", "new directory for restored data")
 	backup := flag.String("backup", "", "write SQLite snapshot to a new file and exit")
 	probe := flag.Bool("healthcheck", false, "check a running core and exit")
 	check := flag.Bool("check", false, "validate configuration without opening a database or listener")
@@ -46,10 +50,31 @@ func main() {
 	if path == "" {
 		path = "hub.db"
 	}
-	if *backup != "" {
-		if err := db.Backup(path, *backup); err != nil {
-			log.Fatal(err)
+	actions := 0
+	for _, enabled := range []bool{*snapshot != "", *verify != "", *restore != "", *backup != "", *check, *probe} {
+		if enabled {
+			actions++
 		}
+	}
+	if actions > 1 || (*restore != "") != (*into != "") || flag.NArg() != 0 {
+		log.Fatal("use one operation at a time; -restore requires -into")
+	}
+	var maintenance error
+	switch {
+	case *snapshot != "":
+		maintenance = db.Snapshot(path, *snapshot)
+	case *verify != "":
+		maintenance = db.VerifySnapshot(*verify)
+	case *restore != "":
+		maintenance = db.RestoreSnapshot(*restore, *into)
+	case *backup != "":
+		maintenance = db.Backup(path, *backup)
+	}
+	if maintenance != nil {
+		log.Fatal(maintenance)
+	}
+	if *snapshot != "" || *verify != "" || *restore != "" || *backup != "" {
+		log.Print("Storage operation completed")
 		return
 	}
 	web.Version = Version

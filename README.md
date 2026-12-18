@@ -64,6 +64,7 @@ nexus-hub-core/
 |----------|--------|-------------|
 | `/api/automation` | GET/POST | Inspect or change automatic scheduling |
 | `/api/printers/ready` | POST | Confirm a clear bed for one automatic job |
+| `/api/queue` | GET | Up to 50 jobs with uncertain starts first and manual-only flags |
 | `/api/jobs/events?job_id=1` | GET | View recent transitions for a job |
 | `/api/jobs/recovery` | GET | List unconfirmed and failed starts |
 | `/api/jobs/requeue` | POST | Return a failed pre-start job for manual assignment |

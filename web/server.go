@@ -36,6 +36,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux.HandleFunc("/api/files/local", handleSlicerUpload(database, hub))
 
 	// --- 1.6 HEALTH CHECK ---
+	mux.HandleFunc("GET /api/queue", queueHandler(database))
 	mux.HandleFunc("GET /api/health", healthHandler(database, time.Now()))
 
 	// --- 1.5 NEW: Completed Jobs ---
