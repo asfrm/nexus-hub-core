@@ -1,5 +1,7 @@
+param([string]$DataDirectory = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
-Push-Location $PSScriptRoot
+[void][IO.Directory]::CreateDirectory($DataDirectory)
+Push-Location -LiteralPath $DataDirectory
 $previous = $env:NEXUS_API_KEY
 try {
     if (-not $previous -and -not $env:NEXUS_API_KEY_FILE) {
@@ -8,7 +10,7 @@ try {
     }
     if (-not $env:NEXUS_API_KEY_FILE -and $env:NEXUS_API_KEY.Length -lt 16) { throw 'API key too short' }
     Write-Host 'Starting headless Nexus Core. The optional Nexus Dashboard runs separately.'
-    & .\nexus-hub.exe
+    & "$PSScriptRoot\nexus-hub.exe"
     if ($LASTEXITCODE) { throw "Nexus exited with code $LASTEXITCODE" }
 } finally {
     $env:NEXUS_API_KEY = $previous

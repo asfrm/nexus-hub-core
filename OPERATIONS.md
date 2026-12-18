@@ -39,3 +39,13 @@ The Bambu submission path expects a sliced 3MF and submits plate 1. Confirm the 
 ## Verification
 
 Run go test -count=1 ./... and go vet ./... with Go 1.26.2 or newer. The scheduler test uses loopback only. Before production use verify actual printer filenames, state transitions, emergency stop, network interruption, AMS routing and spool behavior on supervised equipment. The legacy debug/tester stress harness is separate from the automated suite.
+
+## Windows installation
+
+Extract the trusted Windows ZIP and run `.\Install.ps1` in PowerShell. The installer checks SHA-256 hashes for accidental corruption. It does not authenticate the publisher. Use `-Destination` to choose a dedicated private folder. The default launcher is `$env:LOCALAPPDATA\Nexus\Core\Run-Core.ps1`. Installation starts no services.
+
+The installed launcher uses the state folder beside it for hub.db and uploads. Use absolute paths for environment overrides. Existing portable data is not imported. For migration, restore a verified snapshot into the new state directory before first launch. Stop core with printers idle and take a snapshot before upgrading. Binary rollback does not revert database changes.
+
+Run the new package installer with the same destination to upgrade. Use `.\Install.ps1 -Rollback` with that destination to switch to the previous verified release. Start the launcher again after switching.
+
+Build a package from a Git checkout with Go and PowerShell 7 on Windows x64 using `.\Package-Windows.ps1 -Destination ..\package`.
