@@ -105,10 +105,11 @@ jobs:
       - name: Create release archive
         run: |
           if [ "${{ matrix.goos }}" = "windows" ]; then
-            zip -j ${{ matrix.asset_name }}.zip ${{ matrix.asset_name }}${{ matrix.ext }}
+            cp "${{ matrix.asset_name }}.exe" nexus-hub.exe
+            zip -j ${{ matrix.asset_name }}.zip nexus-hub.exe Start-Nexus.ps1 OPERATIONS.md LICENSE ACKNOWLEDGEMENTS.md
             echo "archive=${{ matrix.asset_name }}.zip" >> $GITHUB_ENV
           else
-            tar -czf ${{ matrix.asset_name }}.tar.gz ${{ matrix.asset_name }}${{ matrix.ext }}
+            tar -czf ${{ matrix.asset_name }}.tar.gz ${{ matrix.asset_name }}${{ matrix.ext }} OPERATIONS.md LICENSE ACKNOWLEDGEMENTS.md
             echo "archive=${{ matrix.asset_name }}.tar.gz" >> $GITHUB_ENV
           fi
 

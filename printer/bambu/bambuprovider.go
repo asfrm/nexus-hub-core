@@ -2,15 +2,15 @@
 package bambu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"nexus-hub-core/printer/types"
-	"os"
-	"path/filepath"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/asfrm/bambusdk-go/filament"
 	"github.com/asfrm/bambusdk-go/printer"
@@ -214,8 +214,10 @@ func (b *BambuProvider) mapGcodeState(state states.GcodeState) string {
 		return "COMPLETE"
 	case states.GcodeStateFailed:
 		return "ERROR"
-	default:
+	case states.GcodeStateIdle:
 		return "IDLE"
+	default:
+		return "OFFLINE"
 	}
 }
 
@@ -282,61 +284,45 @@ func (b *BambuProvider) UploadAndPrint(ctx context.Context, job types.PrintJob) 
 		return fmt.Errorf("not connected to printer")
 	}
 
-	// Prepare temp path for FTP upload
-	tempPath := filepath.Join("uploads", fmt.Sprintf("temp_%d_%s", time.Now().UnixNano(), job.Filename))
-	if err := os.MkdirAll("uploads", 0755); err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
+	return submit(ctx, b.printer, job)
+}
 
-	if err := os.WriteFile(tempPath, job.FileData, 0644); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
-	}
-	defer os.Remove(tempPath)
+type submitter interface {
+	SubmitPrintJob(io.Reader, string, any, bool, []int, bool, string) (string, error)
+}
 
-	file, err := os.Open(tempPath)
+// The SDK submits a 3MF plate over FTP and MQTT, not raw G-code.
+func ValidateJob(filename string, ams bool, slots []int) error {
+	if !strings.HasSuffix(strings.ToLower(filename), ".3mf") {
+		return fmt.Errorf("a sliced 3MF file is required for Bambu")
+	}
+	if ams && len(slots) == 0 {
+		return fmt.Errorf("select an AMS tray")
+	}
+	_, err := mapSlots(slots)
+	return err
+}
+func submit(ctx context.Context, device submitter, job types.PrintJob) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(job.FileData) == 0 {
+		return fmt.Errorf("empty print file")
+	}
+	useAMS, _ := job.Metadata["use_ams"].(bool)
+	slots, _ := job.Metadata["ams_mapping"].([]int)
+	if err := ValidateJob(job.Filename, useAMS, slots); err != nil {
+		return err
+	}
+	finalMapping, err := mapSlots(slots)
 	if err != nil {
-		return fmt.Errorf("failed to open temp file: %w", err)
+		return err
 	}
-	defer file.Close()
-
-	// --- ROBUST AMS MAPPING FIX ---
-	useAMS := false
-	// Bambu printers use a mapping array. Default to -1 (unused).
-	finalMapping := make([]int, 16)
-	for i := range finalMapping {
-		finalMapping[i] = -1
-	}
-
-	if job.Metadata != nil {
-		if val, ok := job.Metadata["use_ams"].(bool); ok {
-			useAMS = val
-		}
-
-		var selectedPhysicalSlot int = -1
-		// Extract the slot index you clicked in the UI
-		if val, ok := job.Metadata["ams_mapping"].([]int); ok && len(val) > 0 {
-			selectedPhysicalSlot = val[0]
-		} else if val, ok := job.Metadata["ams_mapping"].([]interface{}); ok && len(val) > 0 {
-			if floatVal, ok := val[0].(float64); ok {
-				selectedPhysicalSlot = int(floatVal)
-			}
-		}
-
-		// If a slot was selected (0, 1, 2, or 3)
-		if selectedPhysicalSlot != -1 {
-			// FORCE all virtual trays to point to your selected physical slot.
-			// This bypasses any internal indexing errors in the .3mf file.
-			for i := 0; i < 16; i++ {
-				finalMapping[i] = selectedPhysicalSlot
-			}
-		}
-	}
-
 	log.Printf("[BAMBU] Triggering print: %s | AMS: %v | Mapping: %v", job.Filename, useAMS, finalMapping)
 
 	// Submit print job via FTP + MQTT
-	_, err = b.printer.SubmitPrintJob(
-		file,
+	_, err = device.SubmitPrintJob(
+		bytes.NewReader(job.FileData),
 		job.Filename,
 		1,            // Plate 1
 		useAMS,       // Use AMS boolean
@@ -391,4 +377,22 @@ func (b *BambuProvider) GetMQTTDumpJSON() (string, error) {
 		return "", err
 	}
 	return string(jsonBytes), nil
+}
+
+// Each virtual filament retains its own physical tray. Unspecified trays stay unused.
+func mapSlots(slots []int) ([]int, error) {
+	if len(slots) > 16 {
+		return nil, fmt.Errorf("too many AMS slots")
+	}
+	out := make([]int, 16)
+	for i := range out {
+		out[i] = -1
+	}
+	for i, v := range slots {
+		if v < -1 || v >= 16 {
+			return nil, fmt.Errorf("invalid AMS slot")
+		}
+		out[i] = v
+	}
+	return out, nil
 }

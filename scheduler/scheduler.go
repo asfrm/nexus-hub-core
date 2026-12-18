@@ -6,7 +6,7 @@ import (
 	"log"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
-	"sync/atomic"
+	"nexus-hub-core/dispatcher"
 	"time"
 )
 
@@ -14,16 +14,16 @@ import (
 type Scheduler struct {
 	database *db.Database
 	hub      *api.Hub
-	autoMode *atomic.Bool
+
 	interval time.Duration
 }
 
 // NewScheduler creates a new job scheduler
-func NewScheduler(database *db.Database, hub *api.Hub, autoMode *atomic.Bool) *Scheduler {
+func NewScheduler(database *db.Database, hub *api.Hub) *Scheduler {
 	return &Scheduler{
 		database: database,
 		hub:      hub,
-		autoMode: autoMode,
+
 		interval: 10 * time.Second,
 	}
 }
@@ -39,7 +39,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 			log.Println("Job scheduler shutting down...")
 			return
 		case <-ticker.C:
-			if s.autoMode.Load() {
+			if enabled, err := s.database.AutoEnabled(); err != nil {
+				log.Print(err)
+			} else if enabled {
 				s.runScheduler()
 			}
 		}
@@ -111,7 +113,7 @@ func (s *Scheduler) tryAssignJobWithWearLeveling(job db.PrintJob, clusters []db.
 	bestWearScore := float64(-1)
 
 	for i, printer := range matchingCluster.Printers {
-		if printer.Status != "IDLE" {
+		if printer.Status != "IDLE" || !s.database.Ready(printer.ID) {
 			continue
 		}
 
@@ -133,7 +135,7 @@ func (s *Scheduler) tryAssignJobWithWearLeveling(job db.PrintJob, clusters []db.
 	log.Printf("Auto-assigning job '%s' to printer '%s' (wear score: %.2f) in cluster '%s'",
 		job.Filename, bestPrinter.Name, bestWearScore, matchingCluster.Name)
 
-	err := s.database.AssignJob(job.ID, matchingCluster.ID, bestPrinter.ID)
+	err := dispatcher.Dispatch(s.database, s.hub, job.ID, matchingCluster.ID, bestPrinter.ID, true, false, nil)
 	if err != nil {
 		log.Printf("Failed to assign job: %v", err)
 		return false

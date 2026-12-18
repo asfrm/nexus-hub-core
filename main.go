@@ -4,9 +4,9 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
-	"nexus-hub-core/dispatcher"
 	"nexus-hub-core/printer"
 	"nexus-hub-core/scheduler"
 	"nexus-hub-core/web"
@@ -29,6 +29,13 @@ func main() {
 	// 1. Command line flags
 	isDebug := flag.Bool("debug", false, "enable debug logging")
 	versionFlag := flag.Bool("version", false, "show version information")
+	snapshot := flag.String("snapshot", "", "create offline database and uploads snapshot in a new directory")
+	verify := flag.String("verify-snapshot", "", "verify a snapshot without starting core")
+	restore := flag.String("restore", "", "snapshot directory to restore with -into")
+	into := flag.String("into", "", "new directory for restored data")
+	backup := flag.String("backup", "", "write SQLite snapshot to a new file and exit")
+	probe := flag.Bool("healthcheck", false, "check a running core and exit")
+	check := flag.Bool("check", false, "validate configuration without opening a database or listener")
 	flag.Parse()
 
 	// Show version and exit
@@ -39,14 +46,80 @@ func main() {
 		os.Exit(0)
 	}
 
-	// 2. Initialize database (SQLite)
-	database, err := db.NewDatabase("hub.db")
+	path := os.Getenv("NEXUS_DB")
+	if path == "" {
+		path = "hub.db"
+	}
+	actions := 0
+	for _, enabled := range []bool{*snapshot != "", *verify != "", *restore != "", *backup != "", *check, *probe} {
+		if enabled {
+			actions++
+		}
+	}
+	if actions > 1 || (*restore != "") != (*into != "") || flag.NArg() != 0 {
+		log.Fatal("use one operation at a time; -restore requires -into")
+	}
+	var maintenance error
+	switch {
+	case *snapshot != "":
+		maintenance = db.Snapshot(path, *snapshot)
+	case *verify != "":
+		maintenance = db.VerifySnapshot(*verify)
+	case *restore != "":
+		maintenance = db.RestoreSnapshot(*restore, *into)
+	case *backup != "":
+		maintenance = db.Backup(path, *backup)
+	}
+	if maintenance != nil {
+		log.Fatal(maintenance)
+	}
+	if *snapshot != "" || *verify != "" || *restore != "" || *backup != "" {
+		log.Print("Storage operation completed")
+		return
+	}
+	web.Version = Version
+	key, addr, err := config()
 	if err != nil {
-		log.Fatalf("Failed to connect to DB: %v", err)
+		log.Fatal(err)
+	}
+	if *probe {
+		if err = healthcheck(addr, key); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *check {
+		log.Printf("Configuration valid. Core API %s, database %s", addr, path)
+		return
+	}
+	if err = run(path, key, addr, *isDebug); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(path, key, addr string, debug bool) error {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	unlock, err := db.LockInstance(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// 2. Initialize database (SQLite)
+	database, err := db.NewDatabase(path)
+	if err != nil {
+		return err
 	}
 
+	defer database.Conn.Close()
+	if err = os.MkdirAll("uploads/thumbnails", 0755); err != nil {
+		return err
+	}
 	// 3. Create context for graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	// 4. Channels with pub-sub hub for broadcasting
@@ -64,7 +137,7 @@ func main() {
 	}()
 
 	// 6. Start modules (Goroutines)
-	if *isDebug {
+	if debug {
 		go debugLogger(ctx, hub.Subscribe())
 	}
 
@@ -73,22 +146,10 @@ func main() {
 	go poller.Start(ctx)
 
 	// Start job scheduler
-	sched := scheduler.NewScheduler(database, hub, &dispatcher.AutoMode)
+	sched := scheduler.NewScheduler(database, hub)
 	go sched.Start(ctx)
 
-	// Start dispatcher (manual mode support)
-	go dispatcher.StartDispatching(ctx, database, hub)
-
-	// Start web server (API + debug.html only)
-	go web.StartWebEngine(database, hub, 8080)
-
-	// 7. Wait for shutdown signal (Ctrl+C)
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	<-stop
-
-	log.Println("Shutting down Nexus Hub...")
-	cancel()
+	return web.Serve(ctx, listener, database, hub, key)
 }
 
 func debugLogger(ctx context.Context, ch <-chan api.NexusPacket) {

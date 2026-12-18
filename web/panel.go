@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"log"
 	"net/http"
 	"nexus-hub-core/api"
@@ -10,9 +9,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
+var upgrader websocket.Upgrader
 
 func HandleWS(hub *api.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -26,33 +23,33 @@ func HandleWS(hub *api.Hub) http.HandlerFunc {
 		// Subscribe to hub broadcasts
 		subChan := hub.Subscribe()
 
-		// Handle ping/pong for connection health
-		conn.SetPingHandler(func(appData string) error {
-			return conn.WriteMessage(websocket.PongMessage, []byte(appData))
-		})
-
-		// Send ping every 30 seconds to detect dead connections
+		defer hub.Unsubscribe(subChan)
+		conn.SetReadLimit(4096)
+		done := make(chan struct{})
 		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
-				if err := conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {
+			defer close(done)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
 					return
 				}
 			}
 		}()
-
+		tick := time.NewTicker(30 * time.Second)
+		defer tick.Stop()
 		for {
 			select {
+			case <-done:
+				return
+			case <-tick.C:
+				if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+					return
+				}
 			case packet, ok := <-subChan:
 				if !ok {
-					return // Channel closed
+					return
 				}
-				data, err := json.Marshal(packet)
-				if err != nil {
-					continue
-				}
-				if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+				conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if conn.WriteJSON(packet) != nil {
 					return
 				}
 			}

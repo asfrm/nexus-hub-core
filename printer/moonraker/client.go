@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // UploadAndPrint загружает G-Code на принтер и сразу запускает печать
@@ -38,7 +39,7 @@ func UploadAndPrint(printerIP, filePath string) error {
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -46,7 +47,7 @@ func UploadAndPrint(printerIP, filePath string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Moonraker error: %d", resp.StatusCode)
+		return fmt.Errorf("request to Moonraker failed: %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -73,7 +74,7 @@ func SendCommand(printerIP, action string) error {
 		return err
 	}
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

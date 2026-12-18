@@ -8,7 +8,11 @@ Wants=network-online.target
 Type=simple
 User=nexus
 Group=nexus
-ExecStart=/usr/local/bin/nexus-hub -debug
+Environment=NEXUS_DB=/opt/nexus-hub/data/hub.db
+EnvironmentFile=/etc/nexus-hub.env
+ExecStartPre=/usr/local/bin/nexus-hub -check
+ExecStart=/usr/local/bin/nexus-hub
+UMask=0077
 Restart=on-failure
 RestartSec=5s
 WorkingDirectory=/opt/nexus-hub
@@ -17,10 +21,7 @@ WorkingDirectory=/opt/nexus-hub
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/nexus-hub/data /opt/nexus-hub/uploads /opt/nexus-hub/uploads
-
-# Networking
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+ReadWritePaths=/opt/nexus-hub/data /opt/nexus-hub/uploads
 
 # Logging
 StandardOutput=journal

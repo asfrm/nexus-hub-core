@@ -49,3 +49,14 @@ node_modules/
 # Build artifacts
 *.tar.gz
 *.zip
+
+# Local operational snapshots
+*.db
+*.db-journal
+
+*.instance
+*.instance-journal
+
+.nexus-stage-*/
+**/uploads/
+**/manifest.json

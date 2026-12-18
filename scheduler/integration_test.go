@@ -1,0 +1,103 @@
+package scheduler
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"nexus-hub-core/api"
+	"nexus-hub-core/db"
+	"nexus-hub-core/printer/moonraker"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestAutoDispatch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	var calls atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/printer/objects/query":
+			io.WriteString(w, `{"result":{"status":{"print_stats":{"state":"standby"}}}}`)
+		case "/server/files/upload":
+			calls.Add(1)
+			f, h, e := r.FormFile("file")
+			if e != nil {
+				t.Error(e)
+				w.WriteHeader(400)
+				return
+			}
+			defer f.Close()
+			b, e := io.ReadAll(f)
+			if e != nil || string(b) != "G1 X1" || h.Filename != "one.gcode" || r.FormValue("print") != "true" {
+				t.Error("wrong upload")
+			}
+			w.WriteHeader(201)
+		default:
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer mock.Close()
+	host := strings.TrimPrefix(mock.URL, "http://")
+	d, e := db.NewDatabase("hub.db")
+	must(e)
+	defer d.Conn.Close()
+	must(d.CreateCluster("farm", "M"))
+	must(d.AddPrinter(1, "mock", host, "MOONRAKER", "", "", "", "", "", "", ""))
+	must(d.AddSpool("PLA", "blue", "#0000ff", 100, 100, 1))
+	must(os.Mkdir("uploads", 0755))
+	must(os.WriteFile("uploads/one.gcode", []byte("G1 X1"), 0600))
+	must(d.Enqueue("one.gcode", "PLA", "M", 30, 10, ""))
+	status, e := moonraker.GetStatus(host)
+	must(e)
+	must(d.Observe(1, status.State, status.Filename))
+	s := NewScheduler(d, api.NewHub())
+	must(d.SetAuto(true))
+	s.runScheduler()
+	check := func(want string) {
+		t.Helper()
+		j, e := d.GetJobByID(1)
+		must(e)
+		if j.Status != want {
+			t.Fatalf("want %s got %s", want, j.Status)
+		}
+	}
+	check("PENDING")
+	must(d.Arm(1))
+	s.runScheduler()
+	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); {
+		j, e := d.GetJobByID(1)
+		must(e)
+		if j.Status == "STARTING" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	check("STARTING")
+	must(d.Observe(1, "complete", "one.gcode"))
+	check("STARTING")
+	must(d.Observe(1, "printing", "one.gcode"))
+	check("PRINTING")
+	must(d.Observe(1, "complete", "other.gcode"))
+	check("PRINTING")
+	for range 2 {
+		must(d.Observe(1, "complete", "one.gcode"))
+	}
+	check("COMPLETED")
+	h, e := d.GetPrintHistory(10)
+	must(e)
+	sp, e := d.GetSpools()
+	must(e)
+	if len(h) != 1 || len(sp) != 1 || sp[0].Remaining != 90 || calls.Load() != 1 || d.Ready(1) {
+		t.Fatalf("history=%v spools=%v uploads=%d", h, sp, calls.Load())
+	}
+}

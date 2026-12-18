@@ -1,13 +1,13 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"mime/multipart"
+	"nexus-hub-core/dispatcher"
+
 	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
@@ -23,7 +23,9 @@ import (
 	"time"
 )
 
-func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
+var Version = "dev"
+
+func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux := http.NewServeMux()
 
 	// --- 1. SERVICE ROUTES ---
@@ -34,32 +36,8 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 	mux.HandleFunc("/api/files/local", handleSlicerUpload(database, hub))
 
 	// --- 1.6 HEALTH CHECK ---
-	startTime := time.Now()
-	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		health := map[string]interface{}{
-			"status":    "healthy",
-			"timestamp": time.Now().Format(time.RFC3339),
-			"version":   "2.0.3",
-			"uptime":    time.Since(startTime).String(),
-			"database":  "connected",
-			"printers":  0,
-		}
-
-		// Check database
-		if err := database.Conn.Ping(); err != nil {
-			health["database"] = "disconnected"
-			health["status"] = "degraded"
-		}
-
-		// Count printers
-		clusters, _ := database.GetClustersWithPrinters()
-		for _, c := range clusters {
-			health["printers"] = health["printers"].(int) + len(c.Printers)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health)
-	})
+	mux.HandleFunc("GET /api/queue", queueHandler(database))
+	mux.HandleFunc("GET /api/health", healthHandler(database, time.Now()))
 
 	// --- 1.5 NEW: Completed Jobs ---
 	mux.HandleFunc("/api/jobs/completed", func(w http.ResponseWriter, r *http.Request) {
@@ -238,118 +216,117 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 			return
 		}
 
-		if err := database.AssignJob(req.JobID, req.ClusterID, req.PrinterID); err != nil {
+		if err := dispatcher.Dispatch(database, hub, req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
+	})
+	mux.HandleFunc("/api/automation", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			var req struct {
+				Enabled *bool `json:"enabled"`
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Enabled == nil {
+				http.Error(w, "enabled required", http.StatusBadRequest)
+				return
+			}
+			if err := database.SetAuto(*req.Enabled); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		} else if r.Method != "GET" {
+			http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		on, err := database.AutoEnabled()
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		if req.PrinterID > 0 {
-			job, err := database.GetJobByID(req.JobID)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			clusters, err := database.GetClustersWithPrinters()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			var targetPrinter db.Printer
-			var found bool
-			for _, c := range clusters {
-				for _, p := range c.Printers {
-					if p.ID == req.PrinterID {
-						targetPrinter = p
-						found = true
-						break
-					}
-				}
-				if found {
-					break
-				}
-			}
-
-			if found {
-				filePath := filepath.Join("uploads", job.Filename)
-
-				go func(p db.Printer, path string, id int64, useAMS bool, mapping []int) {
-					var printErr error
-
-					if p.PrinterType == "BAMBULAB" {
-						// 1. Setup Bambu Provider
-						config := types.PrinterConfig{
-							PrinterID: p.ID,
-							Address:   p.IPAddress,
-							Extra: map[string]string{
-								"local_ip":    p.IPAddress,
-								"access_code": p.AccessCode,
-								"serial":      p.Serial,
-							},
-						}
-						provider := bambu.NewBambuProvider(config)
-						ctx := context.Background()
-
-						if connErr := provider.Connect(ctx); connErr == nil {
-							defer provider.Disconnect()
-
-							// 2. Read file to bytes for the Bambu Provider
-							fileData, readErr := os.ReadFile(path)
-							if readErr == nil {
-								printJob := types.PrintJob{
-									Filename: job.Filename,
-									FileData: fileData,
-									Metadata: map[string]interface{}{
-										"use_ams":     useAMS,
-										"ams_mapping": mapping,
-									},
-								}
-								// 3. Upload and Print via MQTT/FTP
-								printErr = provider.UploadAndPrint(ctx, printJob)
-							} else {
-								printErr = fmt.Errorf("failed to read file: %v", readErr)
-							}
-						} else {
-							printErr = fmt.Errorf("bambu connection failed: %v", connErr)
-						}
-
-					} else {
-						// Simple Moonraker upload using HTTP
-						printErr = uploadToMoonraker(p.IPAddress, path)
-					}
-
-					// Handle Success or Failure
-					if printErr == nil {
-						database.UpdateJobStatus(id, "PRINTING")
-						database.UpdatePrinterStatus(p.ID, "PRINTING")
-
-						hub.Send(api.NexusPacket{
-							EventType: "SYSTEM_LOG",
-							Log: &api.LogPayload{
-								Module:    "WEB",
-								Level:     "INFO",
-								Message:   fmt.Sprintf("Job '%s' started successfully on printer '%s'", job.Filename, p.Name),
-								Timestamp: time.Now(),
-							},
-						})
-					} else {
-						hub.Send(api.NexusPacket{
-							EventType: "SYSTEM_LOG",
-							Log: &api.LogPayload{
-								Module:    "WEB",
-								Level:     "ERROR",
-								Message:   fmt.Sprintf("Failed to start job '%s' on '%s': %v", job.Filename, p.Name, printErr),
-								Timestamp: time.Now(),
-							},
-						})
-					}
-				}(targetPrinter, filePath, req.JobID, req.UseAMS, req.AMSMapping)
-			}
-		}
-
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]bool{"success": true})
+		json.NewEncoder(w).Encode(map[string]bool{"enabled": on})
+	})
+	mux.HandleFunc("POST /api/printers/ready", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID    int64 `json:"printer_id"`
+			Clear bool  `json:"bed_clear"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Clear {
+			http.Error(w, "bed clearance required", http.StatusBadRequest)
+			return
+		}
+		if err := database.Arm(req.ID); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /api/jobs/events", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
+		if err != nil || id <= 0 {
+			http.Error(w, "job_id required", http.StatusBadRequest)
+			return
+		}
+		events, err := database.Events(id)
+		if err != nil {
+			http.Error(w, "history unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(events)
+	})
+	mux.HandleFunc("GET /api/jobs/recovery", func(w http.ResponseWriter, r *http.Request) {
+		jobs, err := database.RecoveryJobs()
+		if err != nil {
+			http.Error(w, "queue unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(jobs)
+	})
+	mux.HandleFunc("POST /api/jobs/requeue", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID      int64 `json:"job_id"`
+			Confirm bool  `json:"confirmed_not_printing"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Confirm || req.ID <= 0 {
+			http.Error(w, "operator confirmation required", http.StatusBadRequest)
+			return
+		}
+		job, err := database.GetJobByID(req.ID)
+		if err != nil || !filepath.IsLocal(job.Filename) || filepath.Base(job.Filename) != job.Filename {
+			http.Error(w, "job unavailable", http.StatusConflict)
+			return
+		}
+		if f, err := os.Lstat(filepath.Join("uploads", job.Filename)); err != nil || !f.Mode().IsRegular() || f.Size() == 0 {
+			http.Error(w, "missing or invalid file, upload it again", http.StatusConflict)
+			return
+		}
+		if err = database.Requeue(req.ID); err != nil {
+			http.Error(w, "only failed pre-start jobs can be requeued", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"job_id": req.ID, "status": "PENDING", "manual_only": true})
+	})
+	// Explicit operator reconciliation after checking the physical printer.
+	mux.HandleFunc("POST /api/jobs/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID      int64 `json:"job_id"`
+			Confirm bool  `json:"confirmed_not_printing"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Confirm {
+			http.Error(w, "operator confirmation required", http.StatusBadRequest)
+			return
+		}
+		if err := database.Resolve(req.ID); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(204)
 	})
 	// --- 3. CLUSTERS & PRINTERS ---
 
@@ -458,7 +435,7 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 		for _, c := range clusters {
 			for _, p := range c.Printers {
 				if p.ID == id {
-					if action == "g28" && (p.Status == "PRINTING" || p.Status == "PAUSED") {
+					if (action == "g28" || action == "home") && !database.Available(p.ID) {
 						hub.Send(api.NexusPacket{
 							EventType: "SYSTEM_LOG",
 							Log: &api.LogPayload{
@@ -516,8 +493,11 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 			return
 		}
 
-		tempPath := filepath.Join("uploads", "temp_"+handler.Filename)
-		dst, err := os.Create(tempPath)
+		dst, err := os.CreateTemp("uploads", "analysis-*"+ext)
+		tempPath := ""
+		if err == nil {
+			tempPath = dst.Name()
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -614,78 +594,8 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 	})
 
 	// --- 5. START SERVER ---
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/debug" || r.URL.Path == "/debug.html" {
-			http.ServeFile(w, r, "debug.html")
-			return
-		}
-		http.NotFound(w, r)
-	})
-	handlerWithCORS := middlewareCORS(mux)
-
-	fmt.Printf("📡 Nexus Hub API started on port: %d\n", port)
-	fmt.Printf("🔧 Debug Panel: http://localhost:%d/debug.html\n", port)
-
-	if err := http.ListenAndServe(fmt.Sprintf(":%d", port), handlerWithCORS); err != nil {
-		fmt.Printf("Critical server error: %v\n", err)
-	}
-}
-
-func middlewareCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Expires", "0")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Authorization")
-
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func uploadToMoonraker(printerIP, filePath string) error {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
-	if err != nil {
-		return err
-	}
-	io.Copy(part, file)
-
-	_ = writer.WriteField("print", "true")
-	writer.Close()
-
-	url := fmt.Sprintf("http://%s/server/files/upload", printerIP)
-	req, err := http.NewRequest("POST", url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("Moonraker error: %d - %s", resp.StatusCode, string(respBody))
-	}
-	return nil
+	mux.Handle("GET /uploads/thumbnails/", http.StripPrefix("/uploads/thumbnails/", http.FileServer(http.Dir("uploads/thumbnails"))))
+	return mux
 }
 
 func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
@@ -730,45 +640,11 @@ func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			return
 		}
 
-		dstPath := filepath.Join(uploadDir, handler.Filename)
-		dst, err := os.Create(dstPath)
+		stored, analysis, err := slicer.Store(database, handler.Filename, file)
 		if err != nil {
-			http.Error(w, "Failed to save file", http.StatusInternalServerError)
+			http.Error(w, "Upload rejected", http.StatusBadRequest)
 			return
 		}
-		defer dst.Close()
-
-		if _, err := io.Copy(dst, file); err != nil {
-			http.Error(w, "Failed to save file", http.StatusInternalServerError)
-			return
-		}
-
-		log.Printf("[SLICER GRABBER] Saved file: %s (%d bytes)", handler.Filename, handler.Size)
-
-		analysis, err := parser.AnalyzeFile(dstPath, uploadDir)
-		if err != nil {
-			log.Printf("[SLICER GRABBER] Analysis warning: %v", err)
-			analysis = &parser.AnalysisResult{
-				Filename: handler.Filename,
-				FileSize: handler.Size,
-			}
-		}
-
-		log.Printf("[SLICER GRABBER] Analysis: time=%ds, filament=%.1fg, thumbnail=%s",
-			analysis.EstimatedTimeS, analysis.FilamentWeight, analysis.ThumbnailURL)
-
-		if err := database.AddPrintJob(handler.Filename, analysis.FilamentType, "Unknown", uint64(analysis.EstimatedTimeS)); err != nil {
-			http.Error(w, "Failed to create print job", http.StatusInternalServerError)
-			return
-		}
-
-		if analysis.ThumbnailURL != "" || analysis.FilamentWeight > 0 {
-			jobID, _, _, _ := database.GetNextPendingJob()
-			if jobID > 0 {
-				database.UpdateJobMetadata(jobID, analysis.ThumbnailURL, analysis.FilamentWeight)
-			}
-		}
-
 		hub.Send(api.NexusPacket{
 			EventType: "SYSTEM_LOG",
 			Log: &api.LogPayload{
@@ -786,7 +662,7 @@ func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			"files": map[string]interface{}{
 				"local": map[string]interface{}{
 					"name":      handler.Filename,
-					"path":      handler.Filename,
+					"path":      stored,
 					"display":   handler.Filename,
 					"origin":    "local",
 					"type":      ext,
