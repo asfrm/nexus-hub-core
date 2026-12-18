@@ -39,8 +39,8 @@ func (d *Database) Reserve(job, cluster, printer int64, auto bool) error {
  WHERE id=? AND status='PENDING'
  AND EXISTS(SELECT 1 FROM printers p JOIN clusters c ON c.id=p.cluster_id JOIN observations o ON o.printer_id=p.id
  WHERE p.id=? AND c.id=? AND c.is_enabled=1 AND p.status='IDLE' AND o.seen>=?
- AND (c.target_model=print_jobs.printer_model OR (?=0 AND print_jobs.printer_model IN ('','Unknown')))
- AND (?=0 OR (print_jobs.printer_model NOT IN ('','Unknown') AND EXISTS(SELECT 1 FROM ready WHERE printer_id=p.id AND expires>=unixepoch()) AND (SELECT value FROM settings WHERE key='auto')='1')))
+ AND (c.target_model=print_jobs.printer_model OR (?=0 AND print_jobs.printer_model IN ('','Unknown','Generic')))
+ AND (?=0 OR (print_jobs.printer_model NOT IN ('','Unknown','Generic') AND EXISTS(SELECT 1 FROM ready WHERE printer_id=p.id AND expires>=unixepoch()) AND (SELECT value FROM settings WHERE key='auto')='1')))
  AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=? AND status IN ('RESERVED','ASSIGNED','UPLOADING','STARTING','PRINTING','UNCERTAIN'))`, cluster, printer, job, printer, cluster, time.Now().Unix()-15, auto, auto, printer))
 }
 func (d *Database) Transition(id int64, from, to string) error {

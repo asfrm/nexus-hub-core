@@ -8,6 +8,8 @@ Wants=network-online.target
 Type=simple
 User=nexus
 Group=nexus
+Environment=NEXUS_DB=/opt/nexus-hub/data/hub.db
+EnvironmentFile=/etc/nexus-hub.env
 ExecStart=/usr/local/bin/nexus-hub -debug
 Restart=on-failure
 RestartSec=5s

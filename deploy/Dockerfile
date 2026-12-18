@@ -76,6 +76,8 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /app/nexus-hub /usr/local/bin/nexus-hub
+COPY --from=builder /app/debug.html /app/debug.html
+ENV NEXUS_DB=/app/data/hub.db NEXUS_LISTEN=0.0.0.0:8080
 
 # Make binary executable
 RUN chmod +x /usr/local/bin/nexus-hub
@@ -85,7 +87,7 @@ EXPOSE 8080
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8080/api/health || exit 1
+    CMD curl -f -H "X-Api-Key: ${NEXUS_API_KEY}" http://127.0.0.1:8080/api/health || exit 1
 
 # Switch to non-root user
 USER nexus

@@ -157,7 +157,7 @@
                 <button type="submit">Create</button>
             </form>
 
-            <form onsubmit="submitForm(event, '/api/clusters/toggle', 'GET', 'query')">
+            <form onsubmit="submitForm(event, '/api/clusters/toggle', 'POST', 'query')">
                 <h3>Toggle Cluster</h3>
                 <div class="form-grid">
                     <div><label>Cluster ID</label><input type="number" name="id" required></div>
@@ -166,7 +166,7 @@
                 <button type="submit">Toggle</button>
             </form>
 
-            <form onsubmit="submitForm(event, '/api/clusters/delete', 'GET', 'query')">
+            <form onsubmit="submitForm(event, '/api/clusters/delete', 'POST', 'query')">
                 <h3>Delete Cluster</h3>
                 <div class="form-grid">
                     <div><label>Cluster ID</label><input type="number" name="id" required></div>
@@ -206,7 +206,7 @@
                 <button type="submit">Bind Bambu Printer</button>
             </form>
 
-            <form onsubmit="submitForm(event, '/api/printers/control', 'GET', 'query')">
+            <form onsubmit="submitForm(event, '/api/printers/control', 'POST', 'query')">
                 <h3>Control Printer</h3>
                 <div class="form-grid">
                     <div><label>Printer ID</label><input type="number" name="id" required></div>
@@ -227,7 +227,22 @@
         </div>
 
         <div class="panel">
-            <h2>Jobs & Vault</h2>
+            <h2>Jobs &amp; Vault</h2>
+            <button onclick="fetchData('/api/automation')">Check automatic scheduling</button>
+            <button onclick="setAuto(true)">Enable</button>
+            <button onclick="setAuto(false)">Disable</button>
+            <form onsubmit="submitForm(event, '/api/printers/ready', 'POST', 'json')">
+                <h3>Allow one automatic print</h3>
+                <label>Printer ID</label><input type="number" min="1" name="printer_id" required>
+                <label><input style="width:auto" type="checkbox" name="bed_clear" value="true" required> I checked the bed is clear and the printer is ready.</label>
+                <button type="submit">Allow one start within 15 minutes</button>
+            </form>
+            <form onsubmit="submitForm(event, '/api/jobs/resolve', 'POST', 'json')">
+                <h3>Resolve an unconfirmed start</h3>
+                <label>Job ID</label><input type="number" min="1" name="job_id" required>
+                <label><input style="width:auto" type="checkbox" name="confirmed_not_printing" value="true" required> I verified the printer has no active or queued copy.</label>
+                <button type="submit">Mark start failed</button>
+            </form>
             <button onclick="fetchData('/api/jobs')">Get Pending Jobs</button>
             <button onclick="fetchData('/api/jobs/list')">Get Active Jobs</button>
             <button onclick="fetchData('/api/jobs/completed')">Get Completed Jobs</button>
@@ -478,10 +493,16 @@
             executeFetch(url, options);
         }
 
+        function setAuto(enabled) {
+            return executeFetch(API_BASE + '/api/automation', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled})
+            });
+        }
+
         async function executeFetch(url, options) {
             try {
                 const res = await fetch(url, options);
-                const text = await res.text();
+                const text = res.status === 204 ? 'Confirmed' : await res.text();
                 try {
                     const data = JSON.parse(text);
                     document.getElementById('api-response').textContent = JSON.stringify(data, null, 2);

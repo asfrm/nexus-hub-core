@@ -45,15 +45,6 @@ var modelMap = map[string]string{
 func AnalyzeFile(filePath, uploadDir string) (*AnalysisResult, error) {
 	ext := strings.ToLower(filepath.Ext(filePath))
 
-	// Handle special .gcode.3mf case with fallback
-	if strings.HasSuffix(strings.ToLower(filePath), ".gcode.3mf") {
-		result, err := analyze3MF(filePath, uploadDir)
-		if err == nil {
-			return result, nil
-		}
-		return analyzeGCODE(filePath, uploadDir)
-	}
-
 	switch ext {
 	case ".3mf":
 		return analyze3MF(filePath, uploadDir)
@@ -82,20 +73,31 @@ func analyze3MF(filePath, uploadDir string) (*AnalysisResult, error) {
 	}
 	defer r.Close()
 
-	hasSlicingConfig := false
+	var total uint64
 	hasGCode := false
-
 	for _, f := range r.File {
-		if strings.Contains(f.Name, "Metadata/") || strings.HasSuffix(f.Name, ".config") || strings.HasSuffix(f.Name, ".xml") {
-			hasSlicingConfig = true
+		if f.UncompressedSize64 > 512<<20 || total+f.UncompressedSize64 > 1<<30 {
+			return nil, fmt.Errorf("archive too large")
 		}
+		total += f.UncompressedSize64
+		if strings.HasSuffix(f.Name, ".gcode") && f.UncompressedSize64 > 0 {
+			hasGCode = true
+		}
+	}
+	if !hasGCode {
+		return nil, fmt.Errorf("missing sliced G-code")
+	}
+	for _, f := range r.File {
 		if strings.HasSuffix(f.Name, ".gcode") {
 			hasGCode = true
 			_ = parseGCODEFromZip(f, result)
 		}
 		if (strings.Contains(f.Name, "Metadata/plate_") || strings.Contains(f.Name, ".png") || strings.Contains(f.Name, ".jpg")) &&
 			(strings.HasSuffix(f.Name, ".png") || strings.HasSuffix(f.Name, ".jpg")) {
-			safeName := strings.ReplaceAll(f.Name, "/", "_")
+			if result.ThumbnailURL != "" || f.UncompressedSize64 > 8<<20 {
+				continue
+			}
+			safeName := filepath.Base(filePath) + filepath.Ext(f.Name)
 			thumbnailPath := filepath.Join(uploadDir, "thumbnails", safeName)
 			if err := extractFile(f, thumbnailPath); err == nil {
 				result.ThumbnailURL = "/uploads/thumbnails/" + safeName
@@ -113,10 +115,6 @@ func analyze3MF(filePath, uploadDir string) (*AnalysisResult, error) {
 		guessFromFilename(result)
 	}
 
-	if !hasSlicingConfig && !hasGCode {
-		return nil, fmt.Errorf("file is a raw 3D model, not a sliced printer file")
-	}
-
 	result.IsSliced = true
 	return result, nil
 }
@@ -127,7 +125,13 @@ func parsePlateJSON(file *zip.File, result *AnalysisResult) error {
 		return err
 	}
 	defer rc.Close()
-	byteValue, _ := io.ReadAll(rc)
+	if file.UncompressedSize64 > 4<<20 {
+		return fmt.Errorf("plate metadata too large")
+	}
+	byteValue, err := io.ReadAll(rc)
+	if err != nil {
+		return err
+	}
 	var data map[string]interface{}
 	if err := json.Unmarshal(byteValue, &data); err != nil {
 		return err

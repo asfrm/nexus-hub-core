@@ -23,6 +23,8 @@ import (
 	"time"
 )
 
+var Version = "dev"
+
 func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux := http.NewServeMux()
 
@@ -39,7 +41,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 		health := map[string]interface{}{
 			"status":    "healthy",
 			"timestamp": time.Now().Format(time.RFC3339),
-			"version":   "2.0.3",
+			"version":   Version,
 			"uptime":    time.Since(startTime).String(),
 			"database":  "connected",
 			"printers":  0,
@@ -568,6 +570,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 	})
 
 	// --- 5. START SERVER ---
+	mux.Handle("GET /uploads/thumbnails/", http.StripPrefix("/uploads/thumbnails/", http.FileServer(http.Dir("uploads/thumbnails"))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" || r.URL.Path == "/debug" || r.URL.Path == "/debug.html" {
 			http.ServeFile(w, r, "debug.html")

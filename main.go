@@ -29,6 +29,7 @@ func main() {
 	// 1. Command line flags
 	isDebug := flag.Bool("debug", false, "enable debug logging")
 	versionFlag := flag.Bool("version", false, "show version information")
+	backup := flag.String("backup", "", "write SQLite snapshot to a new file and exit")
 	flag.Parse()
 
 	// Show version and exit
@@ -39,16 +40,31 @@ func main() {
 		os.Exit(0)
 	}
 
+	path := os.Getenv("NEXUS_DB")
+	if path == "" {
+		path = "hub.db"
+	}
+	if *backup != "" {
+		if err := db.Backup(path, *backup); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	web.Version = Version
 	key := os.Getenv("NEXUS_API_KEY")
 	if len(key) < 16 {
 		log.Fatal("Set NEXUS_API_KEY to at least 16 characters")
 	}
 	// 2. Initialize database (SQLite)
-	database, err := db.NewDatabase("hub.db")
+	database, err := db.NewDatabase(path)
 	if err != nil {
 		log.Fatalf("Failed to connect to DB: %v", err)
 	}
 
+	defer database.Conn.Close()
+	if err = os.MkdirAll("uploads/thumbnails", 0755); err != nil {
+		log.Fatal(err)
+	}
 	// 3. Create context for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
