@@ -140,7 +140,7 @@ func uploadToMoonraker(printerIP, filePath string) error {
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("Moonraker error: %d - %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("request to Moonraker failed: %d - %s", resp.StatusCode, string(respBody))
 	}
 	return nil
 }

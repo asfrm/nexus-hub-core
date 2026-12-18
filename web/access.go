@@ -17,7 +17,7 @@ func protect(next http.Handler, key string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host && origin != "https://"+r.Host {
-			http.Error(w, "origin denied", 403)
+			http.Error(w, "origin denied", http.StatusForbidden)
 			return
 		}
 		token := r.Header.Get("X-Api-Key")
@@ -26,13 +26,13 @@ func protect(next http.Handler, key string) http.Handler {
 		}
 		if len(key) < 16 || subtle.ConstantTimeCompare([]byte(token), []byte(key)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Nexus"`)
-			http.Error(w, "login required", 401)
+			http.Error(w, "login required", http.StatusUnauthorized)
 			return
 		}
 		switch r.URL.Path {
 		case "/server/files/upload", "/api/files/local", "/api/setup/analyze-gcode", "/api/jobs/assign", "/api/clusters/create", "/api/clusters/delete", "/api/clusters/toggle", "/api/printers/add", "/api/printers/control", "/api/bambu/bind":
 			if r.Method != "POST" {
-				http.Error(w, "POST required", 405)
+				http.Error(w, "POST required", http.StatusMethodNotAllowed)
 				return
 			}
 		}

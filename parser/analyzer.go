@@ -89,7 +89,6 @@ func analyze3MF(filePath, uploadDir string) (*AnalysisResult, error) {
 	}
 	for _, f := range r.File {
 		if strings.HasSuffix(f.Name, ".gcode") {
-			hasGCode = true
 			_ = parseGCODEFromZip(f, result)
 		}
 		if (strings.Contains(f.Name, "Metadata/plate_") || strings.Contains(f.Name, ".png") || strings.Contains(f.Name, ".jpg")) &&

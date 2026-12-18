@@ -294,7 +294,7 @@ type submitter interface {
 // The SDK submits a 3MF plate over FTP and MQTT, not raw G-code.
 func ValidateJob(filename string, ams bool, slots []int) error {
 	if !strings.HasSuffix(strings.ToLower(filename), ".3mf") {
-		return fmt.Errorf("Bambu requires a sliced 3MF file")
+		return fmt.Errorf("a sliced 3MF file is required for Bambu")
 	}
 	if ams && len(slots) == 0 {
 		return fmt.Errorf("select an AMS tray")

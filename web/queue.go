@@ -28,7 +28,7 @@ func queueHandler(d *db.Database) http.HandlerFunc {
  OR (j.status='FAILED' AND j.started_at IS NULL)
  ORDER BY CASE j.status WHEN 'UNCERTAIN' THEN 0 WHEN 'PENDING' THEN 2 WHEN 'FAILED' THEN 3 ELSE 1 END,j.id LIMIT 51`)
 		if e != nil {
-			http.Error(w, "queue unavailable", 503)
+			http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		defer rows.Close()
@@ -36,13 +36,13 @@ func queueHandler(d *db.Database) http.HandlerFunc {
 		for rows.Next() {
 			var j queueRow
 			if e = rows.Scan(&j.ID, &j.Filename, &j.Model, &j.Printer, &j.Status, &j.Manual); e != nil {
-				http.Error(w, "invalid queue record", 500)
+				http.Error(w, "invalid queue record", http.StatusInternalServerError)
 				return
 			}
 			list = append(list, j)
 		}
 		if rows.Err() != nil {
-			http.Error(w, "queue interrupted", 503)
+			http.Error(w, "queue interrupted", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

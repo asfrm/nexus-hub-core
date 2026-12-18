@@ -81,9 +81,10 @@ func (p *Poller) pollAllPrinters(ctx context.Context) {
 }
 
 func (p *Poller) pollPrinter(ctx context.Context, printer db.Printer) {
-	if printer.PrinterType == "BAMBULAB" {
+	switch printer.PrinterType {
+	case "BAMBULAB":
 		p.pollBambuPrinter(ctx, printer)
-	} else if printer.PrinterType == "MOONRAKER" {
+	case "MOONRAKER":
 		p.pollMoonrakerPrinter(ctx, printer)
 	}
 }

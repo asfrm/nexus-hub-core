@@ -47,7 +47,7 @@ func UploadAndPrint(printerIP, filePath string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Moonraker error: %d", resp.StatusCode)
+		return fmt.Errorf("request to Moonraker failed: %d", resp.StatusCode)
 	}
 	return nil
 }

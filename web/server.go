@@ -230,20 +230,20 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 				Enabled *bool `json:"enabled"`
 			}
 			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Enabled == nil {
-				http.Error(w, "enabled required", 400)
+				http.Error(w, "enabled required", http.StatusBadRequest)
 				return
 			}
 			if err := database.SetAuto(*req.Enabled); err != nil {
-				http.Error(w, err.Error(), 500)
+				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
 		} else if r.Method != "GET" {
-			http.Error(w, "GET or POST required", 405)
+			http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
 			return
 		}
 		on, err := database.AutoEnabled()
 		if err != nil {
-			http.Error(w, err.Error(), 500)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -255,11 +255,11 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 			Clear bool  `json:"bed_clear"`
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Clear {
-			http.Error(w, "bed clearance required", 400)
+			http.Error(w, "bed clearance required", http.StatusBadRequest)
 			return
 		}
 		if err := database.Arm(req.ID); err != nil {
-			http.Error(w, err.Error(), 409)
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
 		w.WriteHeader(204)
@@ -267,12 +267,12 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux.HandleFunc("GET /api/jobs/events", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
 		if err != nil || id <= 0 {
-			http.Error(w, "job_id required", 400)
+			http.Error(w, "job_id required", http.StatusBadRequest)
 			return
 		}
 		events, err := database.Events(id)
 		if err != nil {
-			http.Error(w, "history unavailable", 500)
+			http.Error(w, "history unavailable", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -281,7 +281,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux.HandleFunc("GET /api/jobs/recovery", func(w http.ResponseWriter, r *http.Request) {
 		jobs, err := database.RecoveryJobs()
 		if err != nil {
-			http.Error(w, "queue unavailable", 500)
+			http.Error(w, "queue unavailable", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -293,20 +293,20 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 			Confirm bool  `json:"confirmed_not_printing"`
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Confirm || req.ID <= 0 {
-			http.Error(w, "operator confirmation required", 400)
+			http.Error(w, "operator confirmation required", http.StatusBadRequest)
 			return
 		}
 		job, err := database.GetJobByID(req.ID)
 		if err != nil || !filepath.IsLocal(job.Filename) || filepath.Base(job.Filename) != job.Filename {
-			http.Error(w, "job unavailable", 409)
+			http.Error(w, "job unavailable", http.StatusConflict)
 			return
 		}
 		if f, err := os.Lstat(filepath.Join("uploads", job.Filename)); err != nil || !f.Mode().IsRegular() || f.Size() == 0 {
-			http.Error(w, "missing or invalid file, upload it again", 409)
+			http.Error(w, "missing or invalid file, upload it again", http.StatusConflict)
 			return
 		}
 		if err = database.Requeue(req.ID); err != nil {
-			http.Error(w, "only failed pre-start jobs can be requeued", 409)
+			http.Error(w, "only failed pre-start jobs can be requeued", http.StatusConflict)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -319,11 +319,11 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 			Confirm bool  `json:"confirmed_not_printing"`
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Confirm {
-			http.Error(w, "operator confirmation required", 400)
+			http.Error(w, "operator confirmation required", http.StatusBadRequest)
 			return
 		}
 		if err := database.Resolve(req.ID); err != nil {
-			http.Error(w, err.Error(), 409)
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
 		w.WriteHeader(204)
@@ -642,7 +642,7 @@ func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
 
 		stored, analysis, err := slicer.Store(database, handler.Filename, file)
 		if err != nil {
-			http.Error(w, "Upload rejected", 400)
+			http.Error(w, "Upload rejected", http.StatusBadRequest)
 			return
 		}
 		hub.Send(api.NexusPacket{
