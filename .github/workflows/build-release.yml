@@ -106,7 +106,7 @@ jobs:
         run: |
           if [ "${{ matrix.goos }}" = "windows" ]; then
             cp "${{ matrix.asset_name }}.exe" nexus-hub.exe
-            zip -j ${{ matrix.asset_name }}.zip nexus-hub.exe Start-Nexus.ps1 OPERATIONS.md LICENSE ACKNOWLEDGEMENTS.md
+            zip -j ${{ matrix.asset_name }}.zip nexus-hub.exe scripts/Start-Nexus.ps1 OPERATIONS.md LICENSE ACKNOWLEDGEMENTS.md
             echo "archive=${{ matrix.asset_name }}.zip" >> $GITHUB_ENV
           else
             tar -czf ${{ matrix.asset_name }}.tar.gz ${{ matrix.asset_name }}${{ matrix.ext }} OPERATIONS.md LICENSE ACKNOWLEDGEMENTS.md

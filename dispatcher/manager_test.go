@@ -6,6 +6,7 @@ import (
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -34,5 +35,32 @@ func TestLostAcknowledgement(t *testing.T) {
 	j, e := d.GetJobByID(1)
 	if e != nil || j.Status != "UNCERTAIN" || d.Available(1) {
 		t.Fatal(j, e)
+	}
+}
+
+func TestBusyBambuDoesNotReserve(t *testing.T) {
+	d, err := db.NewDatabase(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Conn.Close()
+	for _, err := range []error{
+		d.CreateCluster("farm", "M"),
+		d.AddPrinter(1, "p", "localhost", "BAMBULAB", "", "", "", "", "", "", ""),
+		d.AddPrintJob("one.gcode.3mf", "PLA", "M", 1),
+		d.Observe(1, "idle", ""), d.Arm(1),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	bambuSlot <- struct{}{}
+	defer func() { <-bambuSlot }()
+	if err := Dispatch(d, api.NewHub(), 1, 1, 1, false, false, nil); err != db.ErrConflict {
+		t.Fatal(err)
+	}
+	j, err := d.GetJobByID(1)
+	if err != nil || j.Status != "PENDING" || !d.Ready(1) {
+		t.Fatal(j, err)
 	}
 }

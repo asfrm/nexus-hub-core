@@ -117,6 +117,9 @@ func (s *Scheduler) tryAssignJobWithWearLeveling(job db.PrintJob, clusters []db.
 			continue
 		}
 
+		if dispatcher.ValidateTarget(printer.PrinterType, job.Filename, false, nil) != nil {
+			continue
+		}
 		wearScore := wearScoreMap[printer.ID]
 
 		// Select printer with lowest wear score (least used)

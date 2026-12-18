@@ -93,7 +93,7 @@ func (d *Database) FinishUpload(id int64, next string) (string, error) {
 
 func (d *Database) RecoveryJobs() ([]PrintJob, error) {
 	rows, err := d.Conn.Query(`SELECT id,filename,status,target_printer_id,target_cluster_id,created_at
- FROM print_jobs WHERE status IN ('UNCERTAIN','STARTING') OR (status='FAILED' AND started_at IS NULL)
+ FROM print_jobs WHERE ` + recoverable + ` OR (status='FAILED' AND started_at IS NULL)
  ORDER BY id DESC LIMIT 100`)
 	if err != nil {
 		return nil, err

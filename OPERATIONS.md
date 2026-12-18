@@ -30,7 +30,7 @@ Pollers must report idle within 15 seconds. Manual assignment requires matching 
 
 Automatic mode defaults off and persists. Use the dashboard or POST /api/automation with {"enabled":true}. Confirm an empty bed using POST /api/printers/ready with {"printer_id":1,"bed_clear":true}. One clearance allows one automatic start within 15 minutes. A restart or non-idle report clears it. Verify the selected cluster, material and queued files first. The scheduler checks every ten seconds. Automatic jobs do not select an AMS tray. Keep multi-material jobs manual. Consumption uses estimated grams and requires a single matching spool.
 
-If an acknowledgement is lost, check the device queue and actual print. The application avoids automatic retries. Only after confirming no active or queued copy, POST /api/jobs/resolve with {"job_id":1,"confirmed_not_printing":true} to mark an UNCERTAIN or STARTING job failed. After two minutes without matching telemetry, STARTING becomes UNCERTAIN. A printer with no fresh status for 15 seconds is marked offline at the next poll and loses any clearance.
+If an acknowledgement is lost, check the device queue and actual print. The application avoids automatic retries. Only after confirming no active or queued copy, POST /api/jobs/resolve with {"job_id":1,"confirmed_not_printing":true} to mark an UNCERTAIN or STARTING job failed. A PRINTING job with a missed completion can also be resolved after physical confirmation while fresh telemetry shows IDLE. It remains reserved until resolved and cannot be requeued. After two minutes without matching telemetry, STARTING becomes UNCERTAIN. A printer with no fresh status for 15 seconds is marked offline at the next poll and loses any clearance.
 
 Use GET /api/jobs/recovery for up to 100 unconfirmed or failed starts and GET /api/jobs/events?job_id=1 for the latest 100 transitions, newest first. Existing jobs receive a baseline entry on upgrade. After checking the device, use POST /api/jobs/requeue with the same confirmation payload for a failed pre-start attempt. This reuses the saved file and requires manual assignment. Missing files require a new upload. A print that has actually started cannot be requeued this way.
 
@@ -48,4 +48,4 @@ The installed launcher uses the state folder beside it for hub.db and uploads. U
 
 Run the new package installer with the same destination to upgrade. Use `.\Install.ps1 -Rollback` with that destination to switch to the previous verified release. Start the launcher again after switching.
 
-Build a package from a Git checkout with Go and PowerShell 7 on Windows x64 using `.\Package-Windows.ps1 -Destination ..\package`.
+Build a package from a Git checkout with Go and PowerShell 7 on Windows x64 using `.\scripts\Package-Windows.ps1 -Destination ..\package`.

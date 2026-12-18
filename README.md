@@ -19,7 +19,7 @@ Use Go 1.26.2 or newer. From the repository root on Windows run:
 ```powershell
 go test ./...
 go build -o nexus-hub.exe .
-.\Start-Nexus.ps1
+.\scripts\Start-Nexus.ps1
 ```
 
 Core runs headless. The launcher prompts for a private API key when neither NEXUS_API_KEY nor NEXUS_API_KEY_FILE is set. Use a long random secret. The authenticated API defaults to http://127.0.0.1:8080/api/health.
@@ -69,7 +69,7 @@ nexus-hub-core/
 ├── parser/             # Metadata extraction and file analysis
 ├── web/                # REST API and WebSocket server
 ├── uploads/            # Storage for uploaded G-code and thumbnails
-├── nexus-dev.sh        # Development automation script
+├── scripts/            # Launch, development and packaging scripts
 └── README.md           # This file
 ```
 

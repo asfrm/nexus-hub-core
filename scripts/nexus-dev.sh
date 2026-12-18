@@ -10,7 +10,7 @@
 # 4. Build Go backend
 # 5. Run the application
 #
-# Usage: ./nexus-dev.sh
+# Usage: ./scripts/nexus-dev.sh
 ###############################################################################
 
 set -e  # Exit on error
@@ -23,7 +23,7 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Project root directory
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
 echo -e "${BLUE}╔════════════════════════════════════════════════════════╗${NC}"

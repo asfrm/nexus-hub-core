@@ -51,7 +51,8 @@ archives:
       - LICENSE
       - OPERATIONS.md
       - ACKNOWLEDGEMENTS.md
-      - Start-Nexus.ps1
+      - src: scripts/Start-Nexus.ps1
+        strip_parent: true
 
 nfpms:
   - id: nexus-hub

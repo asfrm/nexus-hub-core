@@ -1,4 +1,9 @@
-param([string]$DataDirectory = $PSScriptRoot)
+param([string]$DataDirectory)
+$binRoot = $PSScriptRoot
+if ((Split-Path -Leaf $PSScriptRoot) -eq 'scripts' -and !(Test-Path "$PSScriptRoot\nexus-hub.exe")) {
+    $binRoot = Split-Path -Parent $PSScriptRoot
+}
+if (!$DataDirectory) { $DataDirectory = $binRoot }
 $ErrorActionPreference = 'Stop'
 [void][IO.Directory]::CreateDirectory($DataDirectory)
 Push-Location -LiteralPath $DataDirectory
@@ -10,7 +15,7 @@ try {
     }
     if (-not $env:NEXUS_API_KEY_FILE -and $env:NEXUS_API_KEY.Length -lt 16) { throw 'API key too short' }
     Write-Host 'Starting headless Nexus Core. The optional Nexus Dashboard runs separately.'
-    & "$PSScriptRoot\nexus-hub.exe"
+    & "$binRoot\nexus-hub.exe"
     if ($LASTEXITCODE) { throw "Nexus exited with code $LASTEXITCODE" }
 } finally {
     $env:NEXUS_API_KEY = $previous
