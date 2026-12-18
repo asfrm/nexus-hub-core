@@ -36,32 +36,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux.HandleFunc("/api/files/local", handleSlicerUpload(database, hub))
 
 	// --- 1.6 HEALTH CHECK ---
-	startTime := time.Now()
-	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		health := map[string]interface{}{
-			"status":    "healthy",
-			"timestamp": time.Now().Format(time.RFC3339),
-			"version":   Version,
-			"uptime":    time.Since(startTime).String(),
-			"database":  "connected",
-			"printers":  0,
-		}
-
-		// Check database
-		if err := database.Conn.Ping(); err != nil {
-			health["database"] = "disconnected"
-			health["status"] = "degraded"
-		}
-
-		// Count printers
-		clusters, _ := database.GetClustersWithPrinters()
-		for _, c := range clusters {
-			health["printers"] = health["printers"].(int) + len(c.Printers)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health)
-	})
+	mux.HandleFunc("GET /api/health", healthHandler(database, time.Now()))
 
 	// --- 1.5 NEW: Completed Jobs ---
 	mux.HandleFunc("/api/jobs/completed", func(w http.ResponseWriter, r *http.Request) {
@@ -619,13 +594,6 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 
 	// --- 5. START SERVER ---
 	mux.Handle("GET /uploads/thumbnails/", http.StripPrefix("/uploads/thumbnails/", http.FileServer(http.Dir("uploads/thumbnails"))))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/debug" || r.URL.Path == "/debug.html" {
-			http.ServeFile(w, r, "debug.html")
-			return
-		}
-		http.NotFound(w, r)
-	})
 	return mux
 }
 

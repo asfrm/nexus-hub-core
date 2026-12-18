@@ -25,7 +25,7 @@ func TestProtectedRoutes(t *testing.T) {
 		path string
 		auth bool
 		want int
-	}{{"/api/health", false, 401}, {"/api/health", true, 200}, {"/api/printers/control", true, 405}, {"/api/automation", true, 200}} {
+	}{{"/", true, 404}, {"/debug.html", true, 404}, {"/api/health", false, 401}, {"/api/health", true, 200}, {"/api/printers/control", true, 405}, {"/api/automation", true, 200}} {
 		r, _ := http.NewRequest("GET", srv.URL+tc.path, nil)
 		if tc.auth {
 			r.SetBasicAuth("nexus", key)

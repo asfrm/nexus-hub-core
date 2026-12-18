@@ -57,7 +57,6 @@ FROM alpine:3.20
 RUN apk add --no-cache \
     ca-certificates \
     tzdata \
-    curl \
     && rm -rf /var/cache/apk/*
 
 # Set timezone
@@ -68,7 +67,7 @@ RUN addgroup -g 1000 nexus && \
     adduser -D -u 1000 -G nexus nexus
 
 # Create necessary directories
-RUN mkdir -p /app/data /app/uploads /app/uploads && \
+RUN mkdir -p /app/data /app/uploads && \
     chown -R nexus:nexus /app
 
 # Set working directory
@@ -76,7 +75,6 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /app/nexus-hub /usr/local/bin/nexus-hub
-COPY --from=builder /app/debug.html /app/debug.html
 ENV NEXUS_DB=/app/data/hub.db NEXUS_LISTEN=0.0.0.0:8080
 
 # Make binary executable
@@ -87,7 +85,7 @@ EXPOSE 8080
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f -H "X-Api-Key: ${NEXUS_API_KEY}" http://127.0.0.1:8080/api/health || exit 1
+    CMD ["/usr/local/bin/nexus-hub", "-healthcheck"]
 
 # Switch to non-root user
 USER nexus

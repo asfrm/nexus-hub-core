@@ -4,9 +4,9 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
-
 	"nexus-hub-core/printer"
 	"nexus-hub-core/scheduler"
 	"nexus-hub-core/web"
@@ -30,6 +30,8 @@ func main() {
 	isDebug := flag.Bool("debug", false, "enable debug logging")
 	versionFlag := flag.Bool("version", false, "show version information")
 	backup := flag.String("backup", "", "write SQLite snapshot to a new file and exit")
+	probe := flag.Bool("healthcheck", false, "check a running core and exit")
+	check := flag.Bool("check", false, "validate configuration without opening a database or listener")
 	flag.Parse()
 
 	// Show version and exit
@@ -51,22 +53,48 @@ func main() {
 		return
 	}
 	web.Version = Version
-	key := os.Getenv("NEXUS_API_KEY")
-	if len(key) < 16 {
-		log.Fatal("Set NEXUS_API_KEY to at least 16 characters")
+	key, addr, err := config()
+	if err != nil {
+		log.Fatal(err)
 	}
+	if *probe {
+		if err = healthcheck(addr, key); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *check {
+		log.Printf("Configuration valid. Core API %s, database %s", addr, path)
+		return
+	}
+	if err = run(path, key, addr, *isDebug); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(path, key, addr string, debug bool) error {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	unlock, err := db.LockInstance(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// 2. Initialize database (SQLite)
 	database, err := db.NewDatabase(path)
 	if err != nil {
-		log.Fatalf("Failed to connect to DB: %v", err)
+		return err
 	}
 
 	defer database.Conn.Close()
 	if err = os.MkdirAll("uploads/thumbnails", 0755); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	// 3. Create context for graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	// 4. Channels with pub-sub hub for broadcasting
@@ -84,7 +112,7 @@ func main() {
 	}()
 
 	// 6. Start modules (Goroutines)
-	if *isDebug {
+	if debug {
 		go debugLogger(ctx, hub.Subscribe())
 	}
 
@@ -96,16 +124,7 @@ func main() {
 	sched := scheduler.NewScheduler(database, hub)
 	go sched.Start(ctx)
 
-	// Start web server (API + debug.html only)
-	go web.StartWebEngine(ctx, database, hub, key)
-
-	// 7. Wait for shutdown signal (Ctrl+C)
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	<-stop
-
-	log.Println("Shutting down Nexus Hub...")
-	cancel()
+	return web.Serve(ctx, listener, database, hub, key)
 }
 
 func debugLogger(ctx context.Context, ch <-chan api.NexusPacket) {

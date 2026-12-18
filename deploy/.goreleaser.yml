@@ -49,7 +49,9 @@ archives:
     files:
       - README.md
       - LICENSE
-      - debug.html
+      - OPERATIONS.md
+      - ACKNOWLEDGEMENTS.md
+      - Start-Nexus.ps1
 
 nfpms:
   - id: nexus-hub
@@ -68,8 +70,8 @@ nfpms:
     section: default
     priority: optional
     contents:
-      - src: debug.html
-        dst: /usr/share/nexus-hub/debug.html
+      - src: OPERATIONS.md
+        dst: /usr/share/doc/nexus-hub/OPERATIONS.md
       - src: packaging/nexus-hub.service
         dst: /etc/systemd/system/nexus-hub.service
         type: config

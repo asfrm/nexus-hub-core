@@ -7,6 +7,7 @@ import (
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
 
+	"net"
 	"nexus-hub-core/printer"
 	"nexus-hub-core/scheduler"
 	"nexus-hub-core/web"
@@ -47,9 +48,11 @@ func main() {
 	go sched.Start(ctx)
 
 	// Start web engine on a test port
-	os.Setenv("NEXUS_LISTEN", "127.0.0.1:8081")
-	go web.StartWebEngine(ctx, database, hub, "test-only-secret")
-
+	listener, err := net.Listen("tcp", "127.0.0.1:8081")
+	if err != nil {
+		log.Fatal(err)
+	}
+	go web.Serve(ctx, listener, database, hub, "test-only-secret")
 	time.Sleep(2 * time.Second) // Wait for startup
 
 	// 4. Run Test Scenario

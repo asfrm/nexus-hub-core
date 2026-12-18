@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/subtle"
 	"log"
+	"net"
 	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
-	"os"
 	"time"
 )
 
@@ -40,15 +40,24 @@ func protect(next http.Handler, key string) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-func StartWebEngine(ctx context.Context, d *db.Database, h *api.Hub, key string) {
-	addr := os.Getenv("NEXUS_LISTEN")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+
+func Serve(ctx context.Context, listener net.Listener, d *db.Database, h *api.Hub, key string) error {
+	srv := &http.Server{Handler: protect(routes(d, h), key), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, ReadTimeout: 5 * time.Minute}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(deadline); err != nil {
+			log.Printf("shutdown: %v", err)
+			srv.Close()
+		}
+	}()
+	log.Printf("Nexus Core API listening on %s", listener.Addr())
+	if err := srv.Serve(listener); err != http.ErrServerClosed {
+		return err
 	}
-	srv := &http.Server{Addr: addr, Handler: protect(routes(d, h), key), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, ReadTimeout: 5 * time.Minute}
-	go func() { <-ctx.Done(); srv.Close() }()
-	log.Printf("Nexus listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
-	}
+	<-done
+	return nil
 }

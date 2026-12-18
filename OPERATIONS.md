@@ -2,15 +2,19 @@
 
 ## Configuration
 
-Run Start-Nexus.ps1 in PowerShell or set NEXUS_API_KEY before launching the binary in its own directory. The minimum key length is 16 characters. Use a random secret and keep it outside version control. The default listener is 127.0.0.1:8080. Open http://127.0.0.1:8080/debug.html and sign in as nexus with the key. API and slicer requests use the X-Api-Key header. All authenticated users have full control.
+Run Start-Nexus.ps1 in PowerShell or launch the executable in a dedicated writable directory. Set exactly one of NEXUS_API_KEY or NEXUS_API_KEY_FILE. The latter points to a file containing a single secret. Use a random value of at least 16 characters, restrict file permissions and keep it outside version control. API and slicer requests use X-Api-Key. All authenticated users have full control.
 
-NEXUS_LISTEN overrides the address. Use a trusted HTTPS reverse proxy for remote use. The application serves plain HTTP and stores printer credentials in SQLite. Protect the directory, backups and logs with OS permissions. For Docker supply NEXUS_API_KEY at runtime, publish only on loopback and persist /app/data and /app/uploads. The systemd unit reads /etc/nexus-hub.env. Both deployment templates use a data subdirectory. Verify any previous database location before switching.
+Core defaults to 127.0.0.1:8080. The optional Nexus Dashboard is a separate download with its own repository. Start that executable separately, then visit http://127.0.0.1:8088/ and use nexus and the core key. The old /debug.html route has been removed from core. Closing the dashboard leaves scheduling and printing active.
+
+Use -check to validate the key source and listen address without opening the database. Use -healthcheck to probe a running instance with the same configuration. GET /api/health returns HTTP 503 for database failures. Printer and queue counts are informational. A second instance cannot take the same listener or matching database lock. Leave the .instance companion file in place. The OS releases its lock on exit.
+
+NEXUS_LISTEN overrides the address. Use a trusted HTTPS reverse proxy for remote use. The application serves plain HTTP and stores printer credentials in SQLite. Protect the directory, backups and logs with OS permissions. For Docker supply NEXUS_API_KEY at runtime, publish only on loopback and persist /app/data and /app/uploads. For systemd create a nexus user and group, give them write access to /opt/nexus-hub/data and /opt/nexus-hub/uploads, and configure /etc/nexus-hub.env with the key source. Both deployment templates use a data subdirectory. Verify any previous database location before switching.
 
 ## Upgrading and recovery
 
 1. Stop other instances and ensure no jobs are active. Never run two instances against one database.
 2. NEXUS_DB defaults to hub.db. Before opening an existing database, run `./nexus-hub.exe -backup snapshot.db` in its directory. The destination must be new. Copy uploads separately while stopped. Startup normalizes missing queue metadata, creates operational tables and resets printer freshness. Existing in-flight submissions may require reconciliation.
-3. For restore, stop the application and restore the snapshot as hub.db in a fresh directory with the matching uploads, executable and dashboard. Preserve the old directory including SQLite sidecar files.
+3. For restore, stop the application and restore the snapshot as hub.db in a fresh directory with the matching uploads, and executable. Preserve the old directory including SQLite sidecar files.
 4. Verify printer model, status, bed clearance and files before enabling scheduling.
 
 ## Dispatch

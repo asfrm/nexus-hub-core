@@ -12,7 +12,9 @@ go build -o nexus-hub.exe .
 .\Start-Nexus.ps1
 ```
 
-The launcher prompts for a private API key (at least 16 characters) if NEXUS_API_KEY is unset. Use a long random value. Sign in at http://127.0.0.1:8080/debug.html as **nexus** with that key as the password. Keep debug.html alongside the executable. On Linux set NEXUS_API_KEY before starting ./nexus-hub.
+Core runs headless. The launcher prompts for a private API key when neither NEXUS_API_KEY nor NEXUS_API_KEY_FILE is set. Use a long random secret. The authenticated API defaults to http://127.0.0.1:8080/api/health. On Linux set one of the key sources before starting ./nexus-hub.
+
+Nexus Dashboard is an optional application maintained in the independent nexus-hub-dashboard repository. Start it separately and open http://127.0.0.1:8088/ to sign in as **nexus** with the core API key. Core has no UI files or dashboard dependency.
 
 Read [OPERATIONS.md](OPERATIONS.md) before connecting equipment or upgrading a database.
 
@@ -42,7 +44,6 @@ nexus-hub-core/
 ├── parser/             # Metadata extraction and file analysis
 ├── web/                # REST API and WebSocket server
 ├── uploads/        # Storage for uploaded G-code and thumbnails
-├── debug.html          # Built-in orchestration & monitoring panel
 ├── nexus-dev.sh        # Development automation script
 └── README.md           # This file
 ```
