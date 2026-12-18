@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
@@ -176,5 +177,31 @@ func TestProtectedRoutes(t *testing.T) {
 	var packet api.NexusPacket
 	if e = c.ReadJSON(&packet); e != nil || packet.EventType != "TEST" {
 		t.Fatal(e)
+	}
+}
+
+func BenchmarkQueue100(b *testing.B) {
+	b.Chdir(b.TempDir())
+	d, err := db.NewDatabase("bench.db")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Conn.Close()
+	for i := range 100 {
+		if err := d.AddPrintJob(fmt.Sprintf("%d.gcode", i), "PLA", "M", 1); err != nil {
+			b.Fatal(err)
+		}
+	}
+	key := "test-only-secret"
+	handler := protect(queueHandler(d), key)
+	req := httptest.NewRequest(http.MethodGet, "/api/queue", nil)
+	req.Header.Set("X-Api-Key", key)
+	b.ReportAllocs()
+	for b.Loop() {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"more":true`) {
+			b.Fatal(w.Code)
+		}
 	}
 }
