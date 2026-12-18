@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/dispatcher"
 	"time"
 )
 
@@ -41,8 +42,8 @@ func protect(next http.Handler, key string) http.Handler {
 	})
 }
 
-func Serve(ctx context.Context, listener net.Listener, d *db.Database, h *api.Hub, key string) error {
-	srv := &http.Server{Handler: protect(routes(d, h), key), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, ReadTimeout: 5 * time.Minute}
+func Serve(ctx context.Context, listener net.Listener, d *db.Database, h *api.Hub, manager *dispatcher.Manager, key string) error {
+	srv := &http.Server{Handler: protect(routes(d, h, manager), key), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, ReadTimeout: 5 * time.Minute}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

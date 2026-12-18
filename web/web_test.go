@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/dispatcher"
 	"os"
 	"strings"
 	"testing"
@@ -91,7 +92,8 @@ func TestRecoveryRoutes(t *testing.T) {
 		}
 	}
 	key := "test-only-secret"
-	h := protect(routes(d, api.NewHub()), key)
+	hub := api.NewHub()
+	h := protect(routes(d, hub, dispatcher.New(t.Context(), d, hub)), key)
 	call := func(method, path, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/jobs/"+path, strings.NewReader(body))
@@ -134,7 +136,7 @@ func TestProtectedRoutes(t *testing.T) {
 	defer d.Conn.Close()
 	key := "test-only-secret"
 	hub := api.NewHub()
-	srv := httptest.NewServer(protect(routes(d, hub), key))
+	srv := httptest.NewServer(protect(routes(d, hub, dispatcher.New(t.Context(), d, hub)), key))
 	defer srv.Close()
 	for _, tc := range []struct {
 		path string

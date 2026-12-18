@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/dispatcher"
 	"nexus-hub-core/printer/moonraker"
 	"os"
 	"strings"
@@ -60,7 +61,8 @@ func TestAutoDispatch(t *testing.T) {
 	status, e := moonraker.GetStatus(host)
 	must(e)
 	must(d.Observe(1, status.State, status.Filename))
-	s := NewScheduler(d, api.NewHub())
+	hub := api.NewHub()
+	s := NewScheduler(d, hub, dispatcher.New(t.Context(), d, hub))
 	must(d.SetAuto(true))
 	s.runScheduler()
 	check := func(want string) {

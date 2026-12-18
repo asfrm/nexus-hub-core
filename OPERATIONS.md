@@ -49,3 +49,9 @@ The installed launcher uses the state folder beside it for hub.db and uploads. U
 Run the new package installer with the same destination to upgrade. Use `.\Install.ps1 -Rollback` with that destination to switch to the previous verified release. Start the launcher again after switching.
 
 Build a package from a Git checkout with Go and PowerShell 7 on Windows x64 using `.\scripts\Package-Windows.ps1 -Destination ..\package`.
+
+## Stopping during a print transfer
+
+On interrupt or SIGTERM, manual and automatic dispatch stop accepting jobs. After HTTP shutdown, the dispatcher allows active submissions another ten seconds to finish. It then cancels outstanding network waits, records ambiguous transfers as UNCERTAIN unless matching telemetry has already advanced the job, and joins database-writing delivery workers before closing storage. Allow time for HTTP shutdown and final database writes in the service supervisor.
+
+An SDK operation may continue on the device after local cancellation. Inspect the physical device and its queue before resolving a job. Do not retry on timeout. A forced process exit relies on startup recovery.

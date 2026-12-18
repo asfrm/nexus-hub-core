@@ -6,6 +6,7 @@ import (
 	"log"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/dispatcher"
 
 	"net"
 	"nexus-hub-core/printer"
@@ -44,7 +45,9 @@ func main() {
 	poller := printer.NewPoller(database, hub)
 	go poller.Start(ctx)
 
-	sched := scheduler.NewScheduler(database, hub)
+	manager := dispatcher.New(ctx, database, hub)
+	sched := scheduler.NewScheduler(database, hub, manager)
+	defer manager.Drain(time.Second)
 	go sched.Start(ctx)
 
 	// Start web engine on a test port
@@ -52,7 +55,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	go web.Serve(ctx, listener, database, hub, "test-only-secret")
+	go web.Serve(ctx, listener, database, hub, manager, "test-only-secret")
 	time.Sleep(2 * time.Second) // Wait for startup
 
 	// 4. Run Test Scenario

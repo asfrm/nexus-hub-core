@@ -7,12 +7,14 @@ import (
 	"net"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/dispatcher"
 	"nexus-hub-core/printer"
 	"nexus-hub-core/scheduler"
 	"nexus-hub-core/web"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 // Version information injected by CI/CD via ldflags
@@ -124,10 +126,11 @@ func run(path, key, addr string, debug bool) error {
 
 	// 4. Channels with pub-sub hub for broadcasting
 	hub := api.NewHub()
-	hub.Run(ctx)
+	eventsDone := make(chan struct{})
 
 	// 5. Worker for logging and distribution
 	go func() {
+		defer close(eventsDone)
 		for packet := range hub.GetInternalChan() {
 			// Save to database
 			if err := database.SaveEvent(packet); err != nil {
@@ -146,10 +149,18 @@ func run(path, key, addr string, debug bool) error {
 	go poller.Start(ctx)
 
 	// Start job scheduler
-	sched := scheduler.NewScheduler(database, hub)
-	go sched.Start(ctx)
+	manager := dispatcher.New(ctx, database, hub)
+	sched := scheduler.NewScheduler(database, hub, manager)
+	schedDone := make(chan struct{})
+	go func() { defer close(schedDone); sched.Start(ctx) }()
 
-	return web.Serve(ctx, listener, database, hub, key)
+	err = web.Serve(ctx, listener, database, hub, manager, key)
+	cancel()
+	manager.Drain(10 * time.Second)
+	<-schedDone
+	hub.Close()
+	<-eventsDone
+	return err
 }
 
 func debugLogger(ctx context.Context, ch <-chan api.NexusPacket) {

@@ -12,6 +12,7 @@ import (
 
 // Scheduler handles automatic job assignment to printers with wear-leveling
 type Scheduler struct {
+	manager  *dispatcher.Manager
 	database *db.Database
 	hub      *api.Hub
 
@@ -19,10 +20,10 @@ type Scheduler struct {
 }
 
 // NewScheduler creates a new job scheduler
-func NewScheduler(database *db.Database, hub *api.Hub) *Scheduler {
+func NewScheduler(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) *Scheduler {
 	return &Scheduler{
-		database: database,
-		hub:      hub,
+		database: database, manager: manager,
+		hub: hub,
 
 		interval: 10 * time.Second,
 	}
@@ -138,7 +139,7 @@ func (s *Scheduler) tryAssignJobWithWearLeveling(job db.PrintJob, clusters []db.
 	log.Printf("Auto-assigning job '%s' to printer '%s' (wear score: %.2f) in cluster '%s'",
 		job.Filename, bestPrinter.Name, bestWearScore, matchingCluster.Name)
 
-	err := dispatcher.Dispatch(s.database, s.hub, job.ID, matchingCluster.ID, bestPrinter.ID, true, false, nil)
+	err := s.manager.Dispatch(job.ID, matchingCluster.ID, bestPrinter.ID, true, false, nil)
 	if err != nil {
 		log.Printf("Failed to assign job: %v", err)
 		return false

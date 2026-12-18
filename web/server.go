@@ -25,7 +25,7 @@ import (
 
 var Version = "dev"
 
-func routes(database *db.Database, hub *api.Hub) http.Handler {
+func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) http.Handler {
 	mux := http.NewServeMux()
 
 	// --- 1. SERVICE ROUTES ---
@@ -216,7 +216,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 			return
 		}
 
-		if err := dispatcher.Dispatch(database, hub, req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
+		if err := manager.Dispatch(req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
