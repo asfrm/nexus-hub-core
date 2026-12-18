@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/parser"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,26 +44,11 @@ func UploadGCodeHandler(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			http.Error(w, "Invalid file type. Supported: .gcode, .3mf (sliced only)", http.StatusBadRequest)
 			return
 		}
-		dstPath := filepath.Join(uploadDir, handler.Filename)
-		dst, err := os.Create(dstPath)
+		stored, meta, err := Store(database, handler.Filename, file)
 		if err != nil {
-			http.Error(w, "Failed to save file", http.StatusInternalServerError)
+			http.Error(w, "Upload rejected", 400)
 			return
 		}
-		defer dst.Close()
-
-		if _, err := io.Copy(dst, file); err != nil {
-			http.Error(w, "Failed to save file", http.StatusInternalServerError)
-			return
-		}
-
-		// Parse and save metadata
-		meta := ParseGCodeMetadata(dstPath)
-		if err := database.AddPrintJob(handler.Filename, meta.FilamentType, meta.PrinterModel, meta.EstimatedTimeS); err != nil {
-			http.Error(w, "Failed to create print job", http.StatusInternalServerError)
-			return
-		}
-
 		// Log to system
 		hub.Send(api.NexusPacket{
 			EventType: "SYSTEM_LOG",
@@ -79,9 +65,45 @@ func UploadGCodeHandler(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			"result": map[string]interface{}{
 				"action": "upload",
 				"item": map[string]string{
-					"path": handler.Filename,
+					"path": stored,
 				},
 			},
 		})
 	}
+}
+
+// Store keeps the original suffix for slicer detection while separating repeated names.
+func Store(d *db.Database, name string, src io.Reader) (string, *parser.AnalysisResult, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || strings.ContainsAny(name, "*:") {
+		return "", nil, fmt.Errorf("invalid name")
+	}
+	if err := os.MkdirAll("uploads/thumbnails", 0755); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp("uploads", "job-*-"+name)
+	if err != nil {
+		return "", nil, err
+	}
+	path := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			os.Remove(path)
+		}
+	}()
+	n, err := io.Copy(f, src)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || n == 0 {
+		return "", nil, fmt.Errorf("incomplete upload")
+	}
+	a, err := parser.AnalyzeFile(path, "uploads")
+	if err != nil {
+		return "", nil, err
+	}
+	stored := filepath.Base(path)
+	if err = d.Enqueue(stored, a.FilamentType, a.PrinterModel, uint64(a.EstimatedTimeS), a.FilamentWeight, a.ThumbnailURL); err != nil {
+		return "", nil, err
+	}
+	ok = true
+	return stored, a, nil
 }

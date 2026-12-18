@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
+func routes(database *db.Database, hub *api.Hub) http.Handler {
 	mux := http.NewServeMux()
 
 	// --- 1. SERVICE ROUTES ---
@@ -516,8 +516,11 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 			return
 		}
 
-		tempPath := filepath.Join("uploads", "temp_"+handler.Filename)
-		dst, err := os.Create(tempPath)
+		dst, err := os.CreateTemp("uploads", "analysis-*"+ext)
+		tempPath := ""
+		if err == nil {
+			tempPath = dst.Name()
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -621,31 +624,7 @@ func StartWebEngine(database *db.Database, hub *api.Hub, port int) {
 		}
 		http.NotFound(w, r)
 	})
-	handlerWithCORS := middlewareCORS(mux)
-
-	fmt.Printf("📡 Nexus Hub API started on port: %d\n", port)
-	fmt.Printf("🔧 Debug Panel: http://localhost:%d/debug.html\n", port)
-
-	if err := http.ListenAndServe(fmt.Sprintf(":%d", port), handlerWithCORS); err != nil {
-		fmt.Printf("Critical server error: %v\n", err)
-	}
-}
-
-func middlewareCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Expires", "0")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Authorization")
-
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return mux
 }
 
 func uploadToMoonraker(printerIP, filePath string) error {
@@ -730,45 +709,11 @@ func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			return
 		}
 
-		dstPath := filepath.Join(uploadDir, handler.Filename)
-		dst, err := os.Create(dstPath)
+		stored, analysis, err := slicer.Store(database, handler.Filename, file)
 		if err != nil {
-			http.Error(w, "Failed to save file", http.StatusInternalServerError)
+			http.Error(w, "Upload rejected", 400)
 			return
 		}
-		defer dst.Close()
-
-		if _, err := io.Copy(dst, file); err != nil {
-			http.Error(w, "Failed to save file", http.StatusInternalServerError)
-			return
-		}
-
-		log.Printf("[SLICER GRABBER] Saved file: %s (%d bytes)", handler.Filename, handler.Size)
-
-		analysis, err := parser.AnalyzeFile(dstPath, uploadDir)
-		if err != nil {
-			log.Printf("[SLICER GRABBER] Analysis warning: %v", err)
-			analysis = &parser.AnalysisResult{
-				Filename: handler.Filename,
-				FileSize: handler.Size,
-			}
-		}
-
-		log.Printf("[SLICER GRABBER] Analysis: time=%ds, filament=%.1fg, thumbnail=%s",
-			analysis.EstimatedTimeS, analysis.FilamentWeight, analysis.ThumbnailURL)
-
-		if err := database.AddPrintJob(handler.Filename, analysis.FilamentType, "Unknown", uint64(analysis.EstimatedTimeS)); err != nil {
-			http.Error(w, "Failed to create print job", http.StatusInternalServerError)
-			return
-		}
-
-		if analysis.ThumbnailURL != "" || analysis.FilamentWeight > 0 {
-			jobID, _, _, _ := database.GetNextPendingJob()
-			if jobID > 0 {
-				database.UpdateJobMetadata(jobID, analysis.ThumbnailURL, analysis.FilamentWeight)
-			}
-		}
-
 		hub.Send(api.NexusPacket{
 			EventType: "SYSTEM_LOG",
 			Log: &api.LogPayload{
@@ -786,7 +731,7 @@ func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			"files": map[string]interface{}{
 				"local": map[string]interface{}{
 					"name":      handler.Filename,
-					"path":      handler.Filename,
+					"path":      stored,
 					"display":   handler.Filename,
 					"origin":    "local",
 					"type":      ext,

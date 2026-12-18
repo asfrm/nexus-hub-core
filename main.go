@@ -39,6 +39,10 @@ func main() {
 		os.Exit(0)
 	}
 
+	key := os.Getenv("NEXUS_API_KEY")
+	if len(key) < 16 {
+		log.Fatal("Set NEXUS_API_KEY to at least 16 characters")
+	}
 	// 2. Initialize database (SQLite)
 	database, err := db.NewDatabase("hub.db")
 	if err != nil {
@@ -80,7 +84,7 @@ func main() {
 	go dispatcher.StartDispatching(ctx, database, hub)
 
 	// Start web server (API + debug.html only)
-	go web.StartWebEngine(database, hub, 8080)
+	go web.StartWebEngine(ctx, database, hub, key)
 
 	// 7. Wait for shutdown signal (Ctrl+C)
 	stop := make(chan os.Signal, 1)

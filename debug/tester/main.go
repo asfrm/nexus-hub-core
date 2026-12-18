@@ -47,7 +47,8 @@ func main() {
 	go sched.Start(ctx)
 
 	// Start web engine on a test port
-	go web.StartWebEngine(database, hub, 8081)
+	os.Setenv("NEXUS_LISTEN", "127.0.0.1:8081")
+	go web.StartWebEngine(ctx, database, hub, "test-only-secret")
 
 	time.Sleep(2 * time.Second) // Wait for startup
 
