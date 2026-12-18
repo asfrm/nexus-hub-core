@@ -23,7 +23,8 @@ type LogPayload struct {
 
 // Hub manages pub-sub broadcasting to multiple subscribers
 type Hub struct {
-	subscribers  map[chan NexusPacket]bool
+	closed       bool
+	subscribers  map[<-chan NexusPacket]chan NexusPacket
 	internalChan chan NexusPacket
 	mu           sync.RWMutex
 }
@@ -31,7 +32,7 @@ type Hub struct {
 // NewHub creates a new Hub instance
 func NewHub() *Hub {
 	return &Hub{
-		subscribers:  make(map[chan NexusPacket]bool),
+		subscribers:  make(map[<-chan NexusPacket]chan NexusPacket),
 		internalChan: make(chan NexusPacket, 100),
 	}
 }
@@ -48,7 +49,11 @@ func (h *Hub) Run(ctx context.Context) {
 func (h *Hub) Subscribe() <-chan NexusPacket {
 	ch := make(chan NexusPacket, 100)
 	h.mu.Lock()
-	h.subscribers[ch] = true
+	if h.closed {
+		close(ch)
+	} else {
+		h.subscribers[ch] = ch
+	}
 	h.mu.Unlock()
 	return ch
 }
@@ -58,7 +63,7 @@ func (h *Hub) Publish(packet NexusPacket) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
-	for ch := range h.subscribers {
+	for _, ch := range h.subscribers {
 		select {
 		case ch <- packet:
 		default:
@@ -74,7 +79,16 @@ func (h *Hub) GetInternalChan() <-chan NexusPacket {
 
 // Send publishes a packet to the internal channel and all subscribers
 func (h *Hub) Send(packet NexusPacket) {
-	h.internalChan <- packet
+	h.mu.RLock()
+	if h.closed {
+		h.mu.RUnlock()
+		return
+	}
+	select {
+	case h.internalChan <- packet:
+	default:
+	}
+	h.mu.RUnlock()
 	h.Publish(packet)
 }
 
@@ -83,9 +97,22 @@ func (h *Hub) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for ch := range h.subscribers {
+	if h.closed {
+		return
+	}
+	h.closed = true
+	for _, ch := range h.subscribers {
 		close(ch)
 		delete(h.subscribers, ch)
 	}
 	close(h.internalChan)
+}
+
+func (h *Hub) Unsubscribe(ch <-chan NexusPacket) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c, ok := h.subscribers[ch]; ok {
+		delete(h.subscribers, ch)
+		close(c)
+	}
 }

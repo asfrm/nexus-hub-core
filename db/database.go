@@ -109,9 +109,8 @@ func NewDatabase(dbPath string) (*Database, error) {
 	}
 
 	// Configure connection pooling
-	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(5)
-	db.SetConnMaxLifetime(5 * time.Minute)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 
 	// Enable WAL mode and set busy timeout for concurrency
 	_, _ = db.Exec("PRAGMA journal_mode=WAL;")
@@ -119,11 +118,20 @@ func NewDatabase(dbPath string) (*Database, error) {
 
 	d := &Database{Conn: db}
 	err = d.setupTables()
-	return d, err
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return d, nil
 }
 
 func (d *Database) setupTables() error {
 	queries := []string{
+		`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS observations(printer_id INTEGER PRIMARY KEY,seen INTEGER NOT NULL)`,
+		`DELETE FROM observations`,
+		`CREATE TABLE IF NOT EXISTS ready(printer_id INTEGER PRIMARY KEY,expires INTEGER NOT NULL)`,
+		`DELETE FROM ready`,
 		`CREATE TABLE IF NOT EXISTS system_logs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			timestamp DATETIME NOT NULL,
@@ -142,7 +150,7 @@ func (d *Database) setupTables() error {
 			cluster_id INTEGER NOT NULL,
 			name TEXT NOT NULL,
 			ip_address TEXT NOT NULL,
-			status TEXT DEFAULT 'IDLE',
+			status TEXT DEFAULT 'OFFLINE',
 			printer_type TEXT DEFAULT 'MOONRAKER',
 			serial TEXT,
 			access_code TEXT,
@@ -210,13 +218,22 @@ func (d *Database) setupTables() error {
 			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
 	}
-	queries = append(queries, `UPDATE print_jobs SET thumbnail_url=coalesce(thumbnail_url,''),filament_weight_g=coalesce(filament_weight_g,0) WHERE thumbnail_url IS NULL OR filament_weight_g IS NULL`)
+	queries = append(queries,
+		`CREATE TRIGGER IF NOT EXISTS consume_ready AFTER UPDATE OF status ON print_jobs WHEN NEW.status='RESERVED' BEGIN DELETE FROM ready WHERE printer_id=NEW.target_printer_id; END`,
+		`CREATE TRIGGER IF NOT EXISTS clear_ready AFTER UPDATE OF status ON printers WHEN NEW.status!='IDLE' BEGIN DELETE FROM ready WHERE printer_id=NEW.id; END`,
+		`UPDATE print_jobs SET thumbnail_url=coalesce(thumbnail_url,''),filament_weight_g=coalesce(filament_weight_g,0) WHERE thumbnail_url IS NULL OR filament_weight_g IS NULL`)
+	queries = append(queries, `UPDATE printers SET status='OFFLINE'`, `UPDATE print_jobs SET status='UNCERTAIN' WHERE status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING')`)
+	tx, err := d.Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, q := range queries {
-		if _, err := d.Conn.Exec(q); err != nil {
+		if _, err := tx.Exec(q); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- Print Job Methods ---
@@ -260,7 +277,7 @@ func (d *Database) GetJobList() ([]PrintJob, error) {
 		SELECT id, filename, filament_type, printer_model, estimated_time_s, coalesce(filament_weight_g,0), coalesce(thumbnail_url,''), status,
 		       target_cluster_id, target_printer_id, created_at, started_at, completed_at
 		FROM print_jobs
-		WHERE status IN ('ASSIGNED', 'PRINTING')
+		WHERE status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING','UNCERTAIN','PRINTING')
 		ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -281,16 +298,6 @@ func (d *Database) GetJobList() ([]PrintJob, error) {
 	return jobs, rows.Err()
 }
 
-func (d *Database) AssignJob(jobID, clusterID, printerID int64) error {
-	now := time.Now()
-	_, err := d.Conn.Exec(`
-		UPDATE print_jobs 
-		SET target_cluster_id = ?, target_printer_id = ?, status = 'PRINTING', started_at = ? 
-		WHERE id = ?
-	`, clusterID, printerID, now, jobID)
-	return err
-}
-
 func (d *Database) GetJobByID(id int64) (PrintJob, error) {
 	var j PrintJob
 	err := d.Conn.QueryRow(`
@@ -302,118 +309,11 @@ func (d *Database) GetJobByID(id int64) (PrintJob, error) {
 	return j, err
 }
 
-func (d *Database) UpdateJobStatus(id int64, status string) error {
-	if status == "COMPLETED" || status == "FAILED" || status == "CANCELLED" {
-		now := time.Now()
-		_, err := d.Conn.Exec(`
-			UPDATE print_jobs 
-			SET status = ?, completed_at = ? 
-			WHERE id = ?
-		`, status, now, id)
-
-		// Also archive to history
-		if err == nil {
-			d.archiveJobToHistory(id, status)
-		}
-		return err
-	}
-
-	_, err := d.Conn.Exec("UPDATE print_jobs SET status = ? WHERE id = ?", status, id)
-	return err
-}
-
-func (d *Database) archiveJobToHistory(jobID int64, finalStatus string) {
-	var job PrintJob
-	err := d.Conn.QueryRow(`
-		SELECT id, filename, filament_type, printer_model, estimated_time_s, status, 
-		       target_cluster_id, target_printer_id, created_at, started_at, completed_at 
-		FROM print_jobs WHERE id = ?
-	`, jobID).Scan(&job.ID, &job.Filename, &job.Filament, &job.PrinterModel,
-		&job.EstimatedTimeS, &job.Status, &job.TargetClusterID, &job.TargetPrinterID,
-		&job.CreatedAt, &job.StartedAt, &job.CompletedAt)
-
-	if err != nil {
-		return
-	}
-
-	// Get printer name
-	var printerName, clusterName string
-	d.Conn.QueryRow("SELECT name FROM printers WHERE id = ?", job.TargetPrinterID).Scan(&printerName)
-	d.Conn.QueryRow("SELECT name FROM clusters WHERE id = ?", job.TargetClusterID).Scan(&clusterName)
-
-	// Calculate actual print time
-	actualTime := uint64(0)
-	if job.StartedAt != nil && job.CompletedAt != nil {
-		actualTime = uint64(job.CompletedAt.Sub(*job.StartedAt).Seconds())
-	}
-
-	_, err = d.Conn.Exec(`
-		INSERT INTO print_history 
-		(job_id, filename, filament_type, printer_model, printer_id, printer_name, 
-		 cluster_id, cluster_name, estimated_time_s, actual_time_s, status, 
-		 started_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, job.ID, job.Filename, job.Filament, job.PrinterModel, job.TargetPrinterID,
-		printerName, job.TargetClusterID, clusterName, job.EstimatedTimeS, actualTime,
-		finalStatus, job.StartedAt, job.CompletedAt)
-
-	if err == nil {
-		// Update printer stats
-		d.updatePrinterStats(job.TargetPrinterID, actualTime, finalStatus == "COMPLETED")
-	}
-}
-
-func (d *Database) updatePrinterStats(printerID int64, printTimeS uint64, success bool) {
-	// Check if record exists
-	var exists int
-	d.Conn.QueryRow("SELECT COUNT(*) FROM printer_stats WHERE printer_id = ?", printerID).Scan(&exists)
-
-	if exists == 0 {
-		d.Conn.Exec(`
-			INSERT INTO printer_stats 
-			(printer_id, total_print_time_s, total_prints, successful_prints, failed_prints)
-			VALUES (?, ?, 1, ?, ?)
-		`, printerID, printTimeS, map[bool]int{true: 1, false: 0}[success], map[bool]int{true: 0, false: 1}[success])
-	} else {
-		if success {
-			d.Conn.Exec(`
-				UPDATE printer_stats 
-				SET total_print_time_s = total_print_time_s + ?, 
-				    total_prints = total_prints + 1,
-				    successful_prints = successful_prints + 1,
-				    last_updated = CURRENT_TIMESTAMP
-				WHERE printer_id = ?
-			`, printTimeS, printerID)
-		} else {
-			d.Conn.Exec(`
-				UPDATE printer_stats 
-				SET total_print_time_s = total_print_time_s + ?, 
-				    total_prints = total_prints + 1,
-				    failed_prints = failed_prints + 1,
-				    last_updated = CURRENT_TIMESTAMP
-				WHERE printer_id = ?
-			`, printTimeS, printerID)
-		}
-	}
-}
-
-func (d *Database) GetNextPendingJob() (int64, string, string, error) {
-	var id int64
-	var filename, filament string
-	err := d.Conn.QueryRow("SELECT id, filename, filament_type FROM print_jobs WHERE status = 'PENDING' ORDER BY created_at ASC LIMIT 1").Scan(&id, &filename, &filament)
-	if err == sql.ErrNoRows {
-		return 0, "", "", nil
-	}
-	return id, filename, filament, err
-}
-
-// --- Print History Methods ---
-
 func (d *Database) GetPrintHistory(limit int) ([]PrintHistory, error) {
 	rows, err := d.Conn.Query(`
 		SELECT id, job_id, filename, filament_type, printer_model, printer_id, 
 		       printer_name, cluster_id, cluster_name, estimated_time_s, actual_time_s,
-		       filament_used_m, status, failure_reason, started_at, completed_at
+		       coalesce(filament_used_m,0), status, coalesce(failure_reason,''), started_at, completed_at
 		FROM print_history
 		ORDER BY completed_at DESC
 		LIMIT ?
@@ -429,11 +329,12 @@ func (d *Database) GetPrintHistory(limit int) ([]PrintHistory, error) {
 		if err := rows.Scan(&h.ID, &h.JobID, &h.Filename, &h.Filament, &h.PrinterModel,
 			&h.PrinterID, &h.PrinterName, &h.ClusterID, &h.ClusterName,
 			&h.EstimatedTimeS, &h.ActualTimeS, &h.FilamentUsedM, &h.Status,
-			&h.FailureReason, &h.StartedAt, &h.CompletedAt); err == nil {
-			history = append(history, h)
+			&h.FailureReason, &h.StartedAt, &h.CompletedAt); err != nil {
+			return nil, err
 		}
+		history = append(history, h)
 	}
-	return history, nil
+	return history, rows.Err()
 }
 
 func (d *Database) GetPrinterWearStats() ([]PrinterWearStats, error) {
@@ -514,7 +415,7 @@ func (d *Database) GetClustersWithPrinters() ([]Cluster, error) {
 
 	for i := range clusters {
 		pRows, err := d.Conn.Query(`
-			SELECT id, cluster_id, name, ip_address, status, printer_type, serial, access_code,
+			SELECT id, cluster_id, name, ip_address, status, printer_type, coalesce(serial,''), coalesce(access_code,''),
 			       COALESCE(username, ''), COALESCE(password, ''), COALESCE(access_token, ''), 
 			       COALESCE(secret, ''), COALESCE(extra, ''), COALESCE(created_at, '')
 			FROM printers WHERE cluster_id = ?
@@ -564,6 +465,13 @@ func (d *Database) DeleteCluster(id int64) error {
 	}
 	defer tx.Rollback()
 
+	var active int
+	if err = tx.QueryRow("SELECT count(*) FROM print_jobs WHERE target_cluster_id=? AND status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING','UNCERTAIN','PRINTING')", id).Scan(&active); err != nil {
+		return err
+	}
+	if active > 0 {
+		return ErrConflict
+	}
 	_, err = tx.Exec("DELETE FROM printers WHERE cluster_id = ?", id)
 	if err != nil {
 		return err

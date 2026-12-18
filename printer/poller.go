@@ -2,7 +2,7 @@ package printer
 
 import (
 	"context"
-	"fmt"
+
 	"log"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
@@ -80,15 +80,13 @@ func (p *Poller) pollPrinter(ctx context.Context, printer db.Printer) {
 func (p *Poller) pollMoonrakerPrinter(ctx context.Context, printer db.Printer) {
 	status, err := moonraker.GetStatus(printer.IPAddress)
 	if err != nil {
+		p.observe(printer.ID, "OFFLINE", "")
 		log.Printf("[MOONRAKER POLLER] Failed to get status for %s: %v", printer.Name, err)
 		return
 	}
 
 	state := strings.ToUpper(status.State)
-	if state == "COMPLETE" || state == "FINISHED" {
-		p.markJobComplete(printer.ID)
-	}
-
+	p.observe(printer.ID, state, status.Filename)
 	p.hub.Send(api.NexusPacket{
 		EventType: "PRINTER_STATUS",
 		Payload: map[string]interface{}{
@@ -109,8 +107,9 @@ func (p *Poller) pollBambuPrinter(ctx context.Context, printer db.Printer) {
 	p.mu.Lock()
 	provider, exists := p.bambuProviders[printer.ID]
 	if !exists {
-		// Start connection in a goroutine so it doesn't block the poller
+		p.bambuProviders[printer.ID] = nil
 		go func(pr db.Printer) {
+			defer func() { p.mu.Lock(); delete(p.bambuProviders, pr.ID); p.mu.Unlock() }()
 			config := types.PrinterConfig{
 				PrinterID: pr.ID,
 				Address:   pr.IPAddress,
@@ -123,7 +122,7 @@ func (p *Poller) pollBambuPrinter(ctx context.Context, printer db.Printer) {
 			prov := bambu.NewBambuProvider(config)
 
 			// Use a separate context with timeout for connection
-			connCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			connCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 
 			if err := prov.Connect(connCtx); err != nil {
@@ -139,16 +138,22 @@ func (p *Poller) pollBambuPrinter(ctx context.Context, printer db.Printer) {
 			sdkPrinter := prov.GetPrinter()
 			updateChan := sdkPrinter.GetUpdateChannel()
 
-			for range updateChan {
+			defer prov.Disconnect()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case _, ok := <-updateChan:
+					if !ok {
+						return
+					}
+				}
 				s, err := prov.GetStatus(ctx)
 				if err != nil {
 					continue
 				}
 
-				if s.State == "COMPLETE" {
-					p.markJobComplete(pr.ID)
-				}
-
+				p.observe(pr.ID, s.State, s.Filename)
 				p.hub.Send(api.NexusPacket{
 					EventType: "PRINTER_STATUS",
 					Payload: map[string]interface{}{
@@ -171,34 +176,12 @@ func (p *Poller) pollBambuPrinter(ctx context.Context, printer db.Printer) {
 	}
 	p.mu.Unlock()
 
-	// Get status for logging if already connected
-	status, err := provider.GetStatus(ctx)
-	if err == nil {
-		log.Printf("[BAMBU POLLER] %s: %s | Progress: %.1f%%", printer.Name, status.State, status.Progress)
+	if provider != nil && !provider.IsConnected() {
+		p.observe(printer.ID, "OFFLINE", "")
 	}
 }
-
-func (p *Poller) markJobComplete(printerID int64) {
-	// Find the active job for this printer
-	jobs, err := p.database.GetJobList()
-	if err != nil {
-		log.Printf("Failed to get jobs for completion check: %v", err)
-		return
-	}
-
-	for _, job := range jobs {
-		if job.TargetPrinterID == printerID && job.Status == "PRINTING" {
-			p.database.UpdateJobStatus(job.ID, "COMPLETED")
-			p.hub.Send(api.NexusPacket{
-				EventType: "SYSTEM_LOG",
-				Log: &api.LogPayload{
-					Module:    "POLLER",
-					Level:     "INFO",
-					Message:   fmt.Sprintf("Job '%s' completed successfully", job.Filename),
-					Timestamp: time.Now(),
-				},
-			})
-			break
-		}
+func (p *Poller) observe(id int64, state, file string) {
+	if err := p.database.Observe(id, state, file); err != nil {
+		log.Printf("printer %d: %v", id, err)
 	}
 }

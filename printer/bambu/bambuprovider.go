@@ -214,8 +214,10 @@ func (b *BambuProvider) mapGcodeState(state states.GcodeState) string {
 		return "COMPLETE"
 	case states.GcodeStateFailed:
 		return "ERROR"
-	default:
+	case states.GcodeStateIdle:
 		return "IDLE"
+	default:
+		return "OFFLINE"
 	}
 }
 

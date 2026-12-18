@@ -49,24 +49,26 @@ func GetStatus(printerIP string) (*PrinterStatus, error) {
 
 	var result struct {
 		Result struct {
-			PrintStats struct {
-				State     string  `json:"state"`
-				Filename  string  `json:"filename"`
-				Progress  float32 `json:"progress"`
-				PrintTime float64 `json:"print_time"`
-				TotalTime float64 `json:"total_time"`
-				Estimated float64 `json:"filament_used"`
-			} `json:"print_stats"`
-			DisplayStatus struct {
-				Progress float32 `json:"progress"`
-			} `json:"display_status"`
-			HeaterBed struct {
-				Temperature float32 `json:"temperature"`
-				Target      float32 `json:"target"`
-			} `json:"heater_bed"`
-			Toolhead struct {
-				EstimatedPrintTime float64 `json:"estimated_print_time"`
-			} `json:"toolhead"`
+			Status struct {
+				PrintStats struct {
+					State     string  `json:"state"`
+					Filename  string  `json:"filename"`
+					Progress  float32 `json:"progress"`
+					PrintTime float64 `json:"print_time"`
+					TotalTime float64 `json:"total_time"`
+					Estimated float64 `json:"filament_used"`
+				} `json:"print_stats"`
+				DisplayStatus struct {
+					Progress float32 `json:"progress"`
+				} `json:"display_status"`
+				HeaterBed struct {
+					Temperature float32 `json:"temperature"`
+					Target      float32 `json:"target"`
+				} `json:"heater_bed"`
+				Toolhead struct {
+					EstimatedPrintTime float64 `json:"estimated_print_time"`
+				} `json:"toolhead"`
+			} `json:"status"`
 		} `json:"result"`
 	}
 
@@ -75,18 +77,18 @@ func GetStatus(printerIP string) (*PrinterStatus, error) {
 	}
 
 	status := &PrinterStatus{
-		State:     result.Result.PrintStats.State,
-		Filename:  result.Result.PrintStats.Filename,
-		Progress:  result.Result.DisplayStatus.Progress * 100,
-		PrintTime: int64(result.Result.PrintStats.PrintTime),
-		TempBed:   result.Result.HeaterBed.Temperature,
-		TargetBed: result.Result.HeaterBed.Target,
+		State:     result.Result.Status.PrintStats.State,
+		Filename:  result.Result.Status.PrintStats.Filename,
+		Progress:  result.Result.Status.DisplayStatus.Progress * 100,
+		PrintTime: int64(result.Result.Status.PrintStats.PrintTime),
+		TempBed:   result.Result.Status.HeaterBed.Temperature,
+		TargetBed: result.Result.Status.HeaterBed.Target,
 	}
 
 	// Calculate time left
-	if result.Result.PrintStats.Progress > 0 && result.Result.PrintStats.TotalTime > 0 {
-		elapsed := result.Result.PrintStats.PrintTime
-		progress := result.Result.PrintStats.Progress
+	if result.Result.Status.PrintStats.Progress > 0 && result.Result.Status.PrintStats.TotalTime > 0 {
+		elapsed := result.Result.Status.PrintStats.PrintTime
+		progress := result.Result.Status.PrintStats.Progress
 		if progress > 0 {
 			total := elapsed / float64(progress)
 			status.TimeLeft = int64(total - elapsed)

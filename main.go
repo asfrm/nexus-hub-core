@@ -6,7 +6,7 @@ import (
 	"log"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
-	"nexus-hub-core/dispatcher"
+
 	"nexus-hub-core/printer"
 	"nexus-hub-core/scheduler"
 	"nexus-hub-core/web"
@@ -77,11 +77,8 @@ func main() {
 	go poller.Start(ctx)
 
 	// Start job scheduler
-	sched := scheduler.NewScheduler(database, hub, &dispatcher.AutoMode)
+	sched := scheduler.NewScheduler(database, hub)
 	go sched.Start(ctx)
-
-	// Start dispatcher (manual mode support)
-	go dispatcher.StartDispatching(ctx, database, hub)
 
 	// Start web server (API + debug.html only)
 	go web.StartWebEngine(ctx, database, hub, key)

@@ -1,13 +1,13 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"mime/multipart"
+	"nexus-hub-core/dispatcher"
+
 	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
@@ -238,118 +238,69 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 			return
 		}
 
-		if err := database.AssignJob(req.JobID, req.ClusterID, req.PrinterID); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if err := dispatcher.Dispatch(database, hub, req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-
-		if req.PrinterID > 0 {
-			job, err := database.GetJobByID(req.JobID)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			clusters, err := database.GetClustersWithPrinters()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			var targetPrinter db.Printer
-			var found bool
-			for _, c := range clusters {
-				for _, p := range c.Printers {
-					if p.ID == req.PrinterID {
-						targetPrinter = p
-						found = true
-						break
-					}
-				}
-				if found {
-					break
-				}
-			}
-
-			if found {
-				filePath := filepath.Join("uploads", job.Filename)
-
-				go func(p db.Printer, path string, id int64, useAMS bool, mapping []int) {
-					var printErr error
-
-					if p.PrinterType == "BAMBULAB" {
-						// 1. Setup Bambu Provider
-						config := types.PrinterConfig{
-							PrinterID: p.ID,
-							Address:   p.IPAddress,
-							Extra: map[string]string{
-								"local_ip":    p.IPAddress,
-								"access_code": p.AccessCode,
-								"serial":      p.Serial,
-							},
-						}
-						provider := bambu.NewBambuProvider(config)
-						ctx := context.Background()
-
-						if connErr := provider.Connect(ctx); connErr == nil {
-							defer provider.Disconnect()
-
-							// 2. Read file to bytes for the Bambu Provider
-							fileData, readErr := os.ReadFile(path)
-							if readErr == nil {
-								printJob := types.PrintJob{
-									Filename: job.Filename,
-									FileData: fileData,
-									Metadata: map[string]interface{}{
-										"use_ams":     useAMS,
-										"ams_mapping": mapping,
-									},
-								}
-								// 3. Upload and Print via MQTT/FTP
-								printErr = provider.UploadAndPrint(ctx, printJob)
-							} else {
-								printErr = fmt.Errorf("failed to read file: %v", readErr)
-							}
-						} else {
-							printErr = fmt.Errorf("bambu connection failed: %v", connErr)
-						}
-
-					} else {
-						// Simple Moonraker upload using HTTP
-						printErr = uploadToMoonraker(p.IPAddress, path)
-					}
-
-					// Handle Success or Failure
-					if printErr == nil {
-						database.UpdateJobStatus(id, "PRINTING")
-						database.UpdatePrinterStatus(p.ID, "PRINTING")
-
-						hub.Send(api.NexusPacket{
-							EventType: "SYSTEM_LOG",
-							Log: &api.LogPayload{
-								Module:    "WEB",
-								Level:     "INFO",
-								Message:   fmt.Sprintf("Job '%s' started successfully on printer '%s'", job.Filename, p.Name),
-								Timestamp: time.Now(),
-							},
-						})
-					} else {
-						hub.Send(api.NexusPacket{
-							EventType: "SYSTEM_LOG",
-							Log: &api.LogPayload{
-								Module:    "WEB",
-								Level:     "ERROR",
-								Message:   fmt.Sprintf("Failed to start job '%s' on '%s': %v", job.Filename, p.Name, printErr),
-								Timestamp: time.Now(),
-							},
-						})
-					}
-				}(targetPrinter, filePath, req.JobID, req.UseAMS, req.AMSMapping)
-			}
-		}
-
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]bool{"success": true})
+		w.WriteHeader(http.StatusAccepted)
+		json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
+	})
+	mux.HandleFunc("/api/automation", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			var req struct {
+				Enabled *bool `json:"enabled"`
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Enabled == nil {
+				http.Error(w, "enabled required", 400)
+				return
+			}
+			if err := database.SetAuto(*req.Enabled); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+		} else if r.Method != "GET" {
+			http.Error(w, "GET or POST required", 405)
+			return
+		}
+		on, err := database.AutoEnabled()
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]bool{"enabled": on})
+	})
+	mux.HandleFunc("POST /api/printers/ready", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID    int64 `json:"printer_id"`
+			Clear bool  `json:"bed_clear"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Clear {
+			http.Error(w, "bed clearance required", 400)
+			return
+		}
+		if err := database.Arm(req.ID); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	// Explicit operator reconciliation after checking the physical printer.
+	mux.HandleFunc("POST /api/jobs/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID      int64 `json:"job_id"`
+			Confirm bool  `json:"confirmed_not_printing"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Confirm {
+			http.Error(w, "operator confirmation required", 400)
+			return
+		}
+		if err := database.Resolve(req.ID); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		w.WriteHeader(204)
 	})
 	// --- 3. CLUSTERS & PRINTERS ---
 
@@ -458,7 +409,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 		for _, c := range clusters {
 			for _, p := range c.Printers {
 				if p.ID == id {
-					if action == "g28" && (p.Status == "PRINTING" || p.Status == "PAUSED") {
+					if (action == "g28" || action == "home") && !database.Available(p.ID) {
 						hub.Send(api.NexusPacket{
 							EventType: "SYSTEM_LOG",
 							Log: &api.LogPayload{
@@ -625,46 +576,6 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 		http.NotFound(w, r)
 	})
 	return mux
-}
-
-func uploadToMoonraker(printerIP, filePath string) error {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
-	if err != nil {
-		return err
-	}
-	io.Copy(part, file)
-
-	_ = writer.WriteField("print", "true")
-	writer.Close()
-
-	url := fmt.Sprintf("http://%s/server/files/upload", printerIP)
-	req, err := http.NewRequest("POST", url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("Moonraker error: %d - %s", resp.StatusCode, string(respBody))
-	}
-	return nil
 }
 
 func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {

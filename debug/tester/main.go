@@ -6,7 +6,7 @@ import (
 	"log"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
-	"nexus-hub-core/dispatcher"
+
 	"nexus-hub-core/printer"
 	"nexus-hub-core/scheduler"
 	"nexus-hub-core/web"
@@ -43,7 +43,7 @@ func main() {
 	poller := printer.NewPoller(database, hub)
 	go poller.Start(ctx)
 
-	sched := scheduler.NewScheduler(database, hub, &dispatcher.AutoMode)
+	sched := scheduler.NewScheduler(database, hub)
 	go sched.Start(ctx)
 
 	// Start web engine on a test port
