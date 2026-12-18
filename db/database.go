@@ -79,14 +79,14 @@ type Printer struct {
 	Name        string     `json:"name"`
 	IPAddress   string     `json:"ip_address"`
 	Status      string     `json:"status"`
-	PrinterType string     `json:"printer_type"`          // MOONRAKER, BAMBULAB, etc.
-	Serial      string     `json:"serial,omitempty"`      // Bambu serial number
-	AccessCode  string     `json:"access_code,omitempty"` // Bambu LAN access code
-	Username    string     `json:"username,omitempty"`
-	Password    string     `json:"password,omitempty"`
-	AccessToken string     `json:"access_token,omitempty"`
-	Secret      string     `json:"secret,omitempty"`
-	Extra       string     `json:"extra,omitempty"` // JSON-encoded vendor-specific config
+	PrinterType string     `json:"printer_type"`     // MOONRAKER, BAMBULAB, etc.
+	Serial      string     `json:"serial,omitempty"` // Bambu serial number
+	AccessCode  string     `json:"-"`                // Bambu LAN access code
+	Username    string     `json:"-"`
+	Password    string     `json:"-"`
+	AccessToken string     `json:"-"`
+	Secret      string     `json:"-"`
+	Extra       string     `json:"-"` // JSON-encoded vendor-specific config
 	CreatedAt   *time.Time `json:"created_at,omitempty"`
 }
 
@@ -166,8 +166,8 @@ func (d *Database) setupTables() error {
 			created_at DATETIME NOT NULL,
 			started_at DATETIME,
 			completed_at DATETIME,
-			thumbnail_url TEXT,
-			filament_weight_g REAL
+			thumbnail_url TEXT DEFAULT '',
+			filament_weight_g REAL DEFAULT 0
 		)`,
 		`CREATE TABLE IF NOT EXISTS spools (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -210,6 +210,7 @@ func (d *Database) setupTables() error {
 			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
 	}
+	queries = append(queries, `UPDATE print_jobs SET thumbnail_url=coalesce(thumbnail_url,''),filament_weight_g=coalesce(filament_weight_g,0) WHERE thumbnail_url IS NULL OR filament_weight_g IS NULL`)
 	for _, q := range queries {
 		if _, err := d.Conn.Exec(q); err != nil {
 			return err
@@ -221,16 +222,16 @@ func (d *Database) setupTables() error {
 // --- Print Job Methods ---
 
 func (d *Database) AddPrintJob(filename, filament, printerModel string, timeS uint64) error {
-	_, err := d.Conn.Exec(
-		"INSERT INTO print_jobs (filename, filament_type, printer_model, estimated_time_s, status, created_at) VALUES (?, ?, ?, ?, 'PENDING', ?)",
-		filename, filament, printerModel, timeS, time.Now(),
-	)
+	return d.Enqueue(filename, filament, printerModel, timeS, 0, "")
+}
+func (d *Database) Enqueue(filename, filament, model string, seconds uint64, grams float32, thumbnail string) error {
+	_, err := d.Conn.Exec(`INSERT INTO print_jobs(filename,filament_type,printer_model,estimated_time_s,status,created_at,filament_weight_g,thumbnail_url) VALUES(?,?,?,?,'PENDING',?,?,?)`, filename, filament, model, seconds, time.Now(), grams, thumbnail)
 	return err
 }
 
 func (d *Database) GetPendingJobs() ([]PrintJob, error) {
 	rows, err := d.Conn.Query(`
-		SELECT id, filename, filament_type, printer_model, estimated_time_s, filament_weight_g, thumbnail_url, status,
+		SELECT id, filename, filament_type, printer_model, estimated_time_s, coalesce(filament_weight_g,0), coalesce(thumbnail_url,''), status,
 		       target_cluster_id, target_printer_id, created_at, started_at, completed_at
 		FROM print_jobs
 		WHERE status = 'PENDING'
@@ -246,16 +247,17 @@ func (d *Database) GetPendingJobs() ([]PrintJob, error) {
 		var j PrintJob
 		if err := rows.Scan(&j.ID, &j.Filename, &j.Filament, &j.PrinterModel,
 			&j.EstimatedTimeS, &j.FilamentWeight, &j.ThumbnailURL, &j.Status,
-			&j.TargetClusterID, &j.TargetPrinterID, &j.CreatedAt, &j.StartedAt, &j.CompletedAt); err == nil {
-			jobs = append(jobs, j)
+			&j.TargetClusterID, &j.TargetPrinterID, &j.CreatedAt, &j.StartedAt, &j.CompletedAt); err != nil {
+			return nil, err
 		}
+		jobs = append(jobs, j)
 	}
-	return jobs, nil
+	return jobs, rows.Err()
 }
 
 func (d *Database) GetJobList() ([]PrintJob, error) {
 	rows, err := d.Conn.Query(`
-		SELECT id, filename, filament_type, printer_model, estimated_time_s, filament_weight_g, thumbnail_url, status,
+		SELECT id, filename, filament_type, printer_model, estimated_time_s, coalesce(filament_weight_g,0), coalesce(thumbnail_url,''), status,
 		       target_cluster_id, target_printer_id, created_at, started_at, completed_at
 		FROM print_jobs
 		WHERE status IN ('ASSIGNED', 'PRINTING')
@@ -271,11 +273,12 @@ func (d *Database) GetJobList() ([]PrintJob, error) {
 		var j PrintJob
 		if err := rows.Scan(&j.ID, &j.Filename, &j.Filament, &j.PrinterModel,
 			&j.EstimatedTimeS, &j.FilamentWeight, &j.ThumbnailURL, &j.Status,
-			&j.TargetClusterID, &j.TargetPrinterID, &j.CreatedAt, &j.StartedAt, &j.CompletedAt); err == nil {
-			jobs = append(jobs, j)
+			&j.TargetClusterID, &j.TargetPrinterID, &j.CreatedAt, &j.StartedAt, &j.CompletedAt); err != nil {
+			return nil, err
 		}
+		jobs = append(jobs, j)
 	}
-	return jobs, nil
+	return jobs, rows.Err()
 }
 
 func (d *Database) AssignJob(jobID, clusterID, printerID int64) error {
