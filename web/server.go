@@ -288,6 +288,54 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("GET /api/jobs/events", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
+		if err != nil || id <= 0 {
+			http.Error(w, "job_id required", 400)
+			return
+		}
+		events, err := database.Events(id)
+		if err != nil {
+			http.Error(w, "history unavailable", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(events)
+	})
+	mux.HandleFunc("GET /api/jobs/recovery", func(w http.ResponseWriter, r *http.Request) {
+		jobs, err := database.RecoveryJobs()
+		if err != nil {
+			http.Error(w, "queue unavailable", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(jobs)
+	})
+	mux.HandleFunc("POST /api/jobs/requeue", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID      int64 `json:"job_id"`
+			Confirm bool  `json:"confirmed_not_printing"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Confirm || req.ID <= 0 {
+			http.Error(w, "operator confirmation required", 400)
+			return
+		}
+		job, err := database.GetJobByID(req.ID)
+		if err != nil || !filepath.IsLocal(job.Filename) || filepath.Base(job.Filename) != job.Filename {
+			http.Error(w, "job unavailable", 409)
+			return
+		}
+		if f, err := os.Lstat(filepath.Join("uploads", job.Filename)); err != nil || !f.Mode().IsRegular() || f.Size() == 0 {
+			http.Error(w, "missing or invalid file, upload it again", 409)
+			return
+		}
+		if err = database.Requeue(req.ID); err != nil {
+			http.Error(w, "only failed pre-start jobs can be requeued", 409)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"job_id": req.ID, "status": "PENDING", "manual_only": true})
+	})
 	// Explicit operator reconciliation after checking the physical printer.
 	mux.HandleFunc("POST /api/jobs/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

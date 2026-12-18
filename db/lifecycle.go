@@ -40,7 +40,7 @@ func (d *Database) Reserve(job, cluster, printer int64, auto bool) error {
  AND EXISTS(SELECT 1 FROM printers p JOIN clusters c ON c.id=p.cluster_id JOIN observations o ON o.printer_id=p.id
  WHERE p.id=? AND c.id=? AND c.is_enabled=1 AND p.status='IDLE' AND o.seen>=?
  AND (c.target_model=print_jobs.printer_model OR (?=0 AND print_jobs.printer_model IN ('','Unknown','Generic')))
- AND (?=0 OR (print_jobs.printer_model NOT IN ('','Unknown','Generic') AND EXISTS(SELECT 1 FROM ready WHERE printer_id=p.id AND expires>=unixepoch()) AND (SELECT value FROM settings WHERE key='auto')='1')))
+ AND (?=0 OR (print_jobs.printer_model NOT IN ('','Unknown','Generic') AND NOT EXISTS(SELECT 1 FROM job_events WHERE job_id=print_jobs.id AND status='FAILED') AND EXISTS(SELECT 1 FROM ready WHERE printer_id=p.id AND expires>=unixepoch()) AND (SELECT value FROM settings WHERE key='auto')='1')))
  AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=? AND status IN ('RESERVED','ASSIGNED','UPLOADING','STARTING','PRINTING','UNCERTAIN'))`, cluster, printer, job, printer, cluster, time.Now().Unix()-15, auto, auto, printer))
 }
 func (d *Database) Transition(id int64, from, to string) error {
@@ -90,7 +90,7 @@ func (d *Database) Observe(printer int64, state, file string) error {
 	}
 	now := time.Now()
 	if state == "PRINTING" || state == "PAUSED" {
-		_, e = tx.Exec(`UPDATE print_jobs SET status='PRINTING',started_at=coalesce(started_at,?) WHERE target_printer_id=? AND filename=? AND status IN ('STARTING','UNCERTAIN')`, now, printer, file)
+		_, e = tx.Exec(`UPDATE print_jobs SET status='PRINTING',started_at=coalesce(started_at,?) WHERE target_printer_id=? AND filename=? AND status IN ('UPLOADING','STARTING','UNCERTAIN')`, now, printer, file)
 		if e != nil {
 			return e
 		}

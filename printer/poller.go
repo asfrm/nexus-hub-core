@@ -20,7 +20,7 @@ type Poller struct {
 	hub            *api.Hub
 	interval       time.Duration
 	mu             sync.Mutex
-	stopCh         chan struct{}
+	polling        map[int64]bool
 	bambuProviders map[int64]*bambu.BambuProvider
 }
 
@@ -30,7 +30,7 @@ func NewPoller(database *db.Database, hub *api.Hub) *Poller {
 		database:       database,
 		hub:            hub,
 		interval:       5 * time.Second,
-		stopCh:         make(chan struct{}),
+		polling:        make(map[int64]bool),
 		bambuProviders: make(map[int64]*bambu.BambuProvider),
 	}
 }
@@ -46,6 +46,9 @@ func (p *Poller) Start(ctx context.Context) {
 			log.Println("Printer poller shutting down...")
 			return
 		case <-ticker.C:
+			if err := p.database.Expire(time.Now()); err != nil {
+				log.Printf("expire stale state: %v", err)
+			}
 			p.pollAllPrinters(ctx)
 		}
 	}
@@ -64,7 +67,15 @@ func (p *Poller) pollAllPrinters(ctx context.Context) {
 		}
 
 		for _, printer := range cluster.Printers {
-			go p.pollPrinter(ctx, printer)
+			p.mu.Lock()
+			if !p.polling[printer.ID] {
+				p.polling[printer.ID] = true
+				go func() {
+					defer func() { p.mu.Lock(); delete(p.polling, printer.ID); p.mu.Unlock() }()
+					p.pollPrinter(ctx, printer)
+				}()
+			}
+			p.mu.Unlock()
 		}
 	}
 }

@@ -2,15 +2,15 @@
 package bambu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"nexus-hub-core/printer/types"
-	"os"
-	"path/filepath"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/asfrm/bambusdk-go/filament"
 	"github.com/asfrm/bambusdk-go/printer"
@@ -284,25 +284,36 @@ func (b *BambuProvider) UploadAndPrint(ctx context.Context, job types.PrintJob) 
 		return fmt.Errorf("not connected to printer")
 	}
 
-	// Prepare temp path for FTP upload
-	tempPath := filepath.Join("uploads", fmt.Sprintf("temp_%d_%s", time.Now().UnixNano(), job.Filename))
-	if err := os.MkdirAll("uploads", 0755); err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
+	return submit(ctx, b.printer, job)
+}
 
-	if err := os.WriteFile(tempPath, job.FileData, 0644); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
-	}
-	defer os.Remove(tempPath)
+type submitter interface {
+	SubmitPrintJob(io.Reader, string, any, bool, []int, bool, string) (string, error)
+}
 
-	file, err := os.Open(tempPath)
-	if err != nil {
-		return fmt.Errorf("failed to open temp file: %w", err)
+// The SDK submits a 3MF plate over FTP and MQTT, not raw G-code.
+func ValidateJob(filename string, ams bool, slots []int) error {
+	if !strings.HasSuffix(strings.ToLower(filename), ".3mf") {
+		return fmt.Errorf("Bambu requires a sliced 3MF file")
 	}
-	defer file.Close()
-
+	if ams && len(slots) == 0 {
+		return fmt.Errorf("select an AMS tray")
+	}
+	_, err := mapSlots(slots)
+	return err
+}
+func submit(ctx context.Context, device submitter, job types.PrintJob) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(job.FileData) == 0 {
+		return fmt.Errorf("empty print file")
+	}
 	useAMS, _ := job.Metadata["use_ams"].(bool)
 	slots, _ := job.Metadata["ams_mapping"].([]int)
+	if err := ValidateJob(job.Filename, useAMS, slots); err != nil {
+		return err
+	}
 	finalMapping, err := mapSlots(slots)
 	if err != nil {
 		return err
@@ -310,8 +321,8 @@ func (b *BambuProvider) UploadAndPrint(ctx context.Context, job types.PrintJob) 
 	log.Printf("[BAMBU] Triggering print: %s | AMS: %v | Mapping: %v", job.Filename, useAMS, finalMapping)
 
 	// Submit print job via FTP + MQTT
-	_, err = b.printer.SubmitPrintJob(
-		file,
+	_, err = device.SubmitPrintJob(
+		bytes.NewReader(job.FileData),
 		job.Filename,
 		1,            // Plate 1
 		useAMS,       // Use AMS boolean

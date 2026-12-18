@@ -222,6 +222,7 @@ func (d *Database) setupTables() error {
 		`CREATE TRIGGER IF NOT EXISTS consume_ready AFTER UPDATE OF status ON print_jobs WHEN NEW.status='RESERVED' BEGIN DELETE FROM ready WHERE printer_id=NEW.target_printer_id; END`,
 		`CREATE TRIGGER IF NOT EXISTS clear_ready AFTER UPDATE OF status ON printers WHEN NEW.status!='IDLE' BEGIN DELETE FROM ready WHERE printer_id=NEW.id; END`,
 		`UPDATE print_jobs SET thumbnail_url=coalesce(thumbnail_url,''),filament_weight_g=coalesce(filament_weight_g,0) WHERE thumbnail_url IS NULL OR filament_weight_g IS NULL`)
+	queries = append(queries, recoverySchema...)
 	queries = append(queries, `UPDATE printers SET status='OFFLINE'`, `UPDATE print_jobs SET status='UNCERTAIN' WHERE status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING')`)
 	tx, err := d.Conn.Begin()
 	if err != nil {

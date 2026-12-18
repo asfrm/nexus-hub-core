@@ -40,6 +40,11 @@ func Dispatch(d *db.Database, h *api.Hub, id, cluster, printer int64, auto, ams 
 			if p.PrinterType != "MOONRAKER" && p.PrinterType != "BAMBULAB" {
 				return fmt.Errorf("unsupported printer")
 			}
+			if p.PrinterType == "BAMBULAB" {
+				if err := bambu.ValidateJob(job.Filename, ams, mapping); err != nil {
+					return err
+				}
+			}
 			if e = d.Reserve(id, cluster, printer, auto); e != nil {
 				return e
 			}
@@ -83,11 +88,15 @@ func deliver(d *db.Database, h *api.Hub, j db.PrintJob, p db.Printer, ams bool, 
 		level = "ERROR"
 		log.Printf("dispatch job %d: %v", j.ID, err)
 	}
-	if e := d.Transition(j.ID, "UPLOADING", next); e != nil {
+	confirmed, e := d.FinishUpload(j.ID, next)
+	if e != nil {
 		log.Printf("job %d transition: %v", j.ID, e)
 		return
 	}
-	h.Send(api.NexusPacket{EventType: "SYSTEM_LOG", Log: &api.LogPayload{Module: "DISPATCH", Level: level, Message: fmt.Sprintf("Job %d on printer %d: %s", j.ID, p.ID, next), Timestamp: time.Now()}})
+	if confirmed == "PRINTING" || confirmed == "COMPLETED" {
+		level = "INFO"
+	}
+	h.Send(api.NexusPacket{EventType: "SYSTEM_LOG", Log: &api.LogPayload{Module: "DISPATCH", Level: level, Message: fmt.Sprintf("Job %d on printer %d: %s", j.ID, p.ID, confirmed), Timestamp: time.Now()}})
 }
 
 func uploadToMoonraker(printerIP, filePath string) error {
