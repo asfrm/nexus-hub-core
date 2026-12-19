@@ -57,7 +57,7 @@ jobs:
           awk '/^total:/ {found=1; if ($3+0 < 33.0) exit 1} END {if (!found) exit 1}' coverage.txt
 
       - name: Exercise recovery repeatedly
-        run: go test -count=5 -run 'Test(ShutdownDuringUpload|DroppedAckAcrossRestart|MissedCompletion|DisconnectClearsReadiness)$' ./dispatcher ./db ./printer
+        run: go test -count=5 -run 'Test(ShutdownDuringUpload|DroppedAckAcrossRestart|MissedCompletion|DisconnectClearsReadiness|InvalidTelemetryRevokesClearance)$' ./dispatcher ./db ./printer
 
       - name: Record benchmarks
         shell: bash

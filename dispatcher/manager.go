@@ -1,17 +1,14 @@
 package dispatcher
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"mime/multipart"
-	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
 	"nexus-hub-core/printer/bambu"
+	"nexus-hub-core/printer/moonraker"
 	"nexus-hub-core/printer/types"
 	"os"
 	"path/filepath"
@@ -88,6 +85,11 @@ func (m *Manager) Dispatch(id, cluster, printer int64, auto, ams bool, mapping [
 			if p.ID != printer {
 				continue
 			}
+			if p.PrinterType == "MOONRAKER" {
+				if err := moonraker.ValidateAddress(p.IPAddress); err != nil {
+					return err
+				}
+			}
 			if err := ValidateTarget(p.PrinterType, job.Filename, ams, mapping); err != nil {
 				return err
 			}
@@ -132,7 +134,7 @@ func deliver(ctx context.Context, d *db.Database, h *api.Hub, j db.PrintJob, p d
 	if err == nil {
 		if p.PrinterType == "MOONRAKER" {
 			next = "UNCERTAIN"
-			err = uploadToMoonraker(ctx, p.IPAddress, path)
+			err = moonraker.UploadAndPrintContext(ctx, p.IPAddress, path)
 		} else {
 			// SDK calls can outlive cancellation. Only this worker owns DB writes.
 			// Keep the slot until the SDK returns, even if shutdown wins.
@@ -172,58 +174,6 @@ func deliver(ctx context.Context, d *db.Database, h *api.Hub, j db.PrintJob, p d
 		level = "INFO"
 	}
 	h.Send(api.NexusPacket{EventType: "SYSTEM_LOG", Log: &api.LogPayload{Module: "DISPATCH", Level: level, Message: fmt.Sprintf("Job %d on printer %d: %s", j.ID, p.ID, confirmed), Timestamp: time.Now()}})
-}
-
-func uploadToMoonraker(ctx context.Context, printerIP, filePath string) error {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-
-	_, err = writer.CreateFormFile("file", filepath.Base(filePath))
-	if err != nil {
-		return err
-	}
-	// Buffer only the multipart framing and stream the file with a known length.
-	prefixLen := body.Len()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-
-	if err = writer.WriteField("print", "true"); err != nil {
-		return err
-	}
-	if err = writer.Close(); err != nil {
-		return err
-	}
-
-	url := fmt.Sprintf("http://%s/server/files/upload", printerIP)
-	frame := body.Bytes()
-	stream := io.MultiReader(bytes.NewReader(frame[:prefixLen]), io.LimitReader(file, info.Size()), bytes.NewReader(frame[prefixLen:]))
-	req, err := http.NewRequestWithContext(ctx, "POST", url, stream)
-	if err != nil {
-		return err
-	}
-	req.ContentLength = int64(len(frame)) + info.Size()
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("request to Moonraker failed: %d - %s", resp.StatusCode, string(respBody))
-	}
-	return nil
 }
 
 type beforeSubmission struct{ error }

@@ -207,3 +207,37 @@ func BenchmarkQueue100(b *testing.B) {
 		}
 	}
 }
+
+func TestPrinterRegistrationAddress(t *testing.T) {
+	d, err := db.NewDatabase(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Conn.Close()
+	if err = d.CreateCluster("c", "M"); err != nil {
+		t.Fatal(err)
+	}
+	hub := api.NewHub()
+	key := "test-only-secret"
+	handler := protect(routes(d, hub, dispatcher.New(t.Context(), d, hub)), key)
+	for _, tc := range []struct {
+		address string
+		want    int
+	}{{"192.0.2.1:7125", 400}, {"printer.local:7125", 200}} {
+		body, err := json.Marshal(map[string]any{"name": "test", "cluster_id": 1, "printer_type": "MOONRAKER", "ip_address": tc.address})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/printers/add", strings.NewReader(string(body)))
+		req.Header.Set("X-Api-Key", key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatal(tc, w.Code)
+		}
+	}
+	cs, err := d.GetClustersWithPrinters()
+	if err != nil || len(cs) != 1 || len(cs[0].Printers) != 1 || cs[0].Printers[0].IPAddress != "printer.local:7125" {
+		t.Fatal("unexpected saved printer", err)
+	}
+}

@@ -58,7 +58,7 @@ Use POST. Query arguments appear in the path. An empty body suffices for query-o
 | /api/clusters/create | name and target_model strings. |
 | /api/clusters/delete?id=1 | Delete the selected cluster. |
 | /api/clusters/toggle?id=1&enabled=true | Set scheduling and polling eligibility. |
-| /api/printers/add | cluster_id, name, ip_address, printer_type (MOONRAKER or BAMBULAB). Provider fields are serial, access_code, username, password, access_token and extra string. |
+| /api/printers/add | cluster_id, name, ip_address, printer_type (MOONRAKER or BAMBULAB). For MOONRAKER, supply a LAN host or bracketed IPv6 address with optional port. Invalid addresses return 400. Hostnames undergo a private or loopback address check on connection. Provider fields are serial, access_code, username, password, access_token and extra string. |
 | /api/bambu/bind | cluster_id, name, serial, model, ip_address and access_code. Returns success and message. LAN registration only. |
 | /api/printers/control?id=1&action=pause | Both providers accept pause, resume, stop. Moonraker adds estop. Bambu adds g28, home, light_on, light_off. Response does not confirm execution or even a matching target. Check telemetry. |
 | /api/spools | material, color, color_hex, total_weight_g and assigned_printer_id. |

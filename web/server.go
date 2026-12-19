@@ -409,6 +409,12 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			http.Error(w, "Bad JSON", http.StatusBadRequest)
 			return
 		}
+		if req.PrinterType == "MOONRAKER" {
+			if err := moonraker.ValidateAddress(req.IP); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		if err := database.AddPrinter(req.ClusterID, req.Name, req.IP, req.PrinterType, req.Serial, req.AccessCode, req.Username, req.Password, req.AccessToken, "", req.Extra); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

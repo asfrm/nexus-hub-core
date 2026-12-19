@@ -1,6 +1,6 @@
 # Core architecture and security review
 
-Review base 3030465 on dev. Follow-up for [#6](https://github.com/asfrm/nexus-hub-core/issues/6) adds shared admission, a transfer drain and a final event flush. The table records the original findings. Keep operation supervised until shutdown behavior and device command confirmation are verified. The highest operational risk is losing track of a physical action after a successful asynchronous response. This assessment covers first-party source, CI and deployment settings, local SQLite and loopback tests. It does not certify third-party firmware, installed infrastructure or dependency security.
+Review base 3030465 on dev. Follow-up for [#6](https://github.com/asfrm/nexus-hub-core/issues/6) adds shared admission, a transfer drain and a final event flush. Follow-up for [#8](https://github.com/asfrm/nexus-hub-core/issues/8) routes Moonraker requests through a shared local transport with deadlines and response limits. The table records the original findings. Keep operation supervised until shutdown behavior and device command confirmation are verified. The highest operational risk is losing track of a physical action after a successful asynchronous response. This assessment covers first-party source, CI and deployment settings, local SQLite and loopback tests. It does not certify third-party firmware, installed infrastructure or dependency security.
 
 ## Architecture and trust boundaries
 

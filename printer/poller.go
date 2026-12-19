@@ -90,7 +90,7 @@ func (p *Poller) pollPrinter(ctx context.Context, printer db.Printer) {
 }
 
 func (p *Poller) pollMoonrakerPrinter(ctx context.Context, printer db.Printer) {
-	status, err := moonraker.GetStatus(printer.IPAddress)
+	status, err := moonraker.GetStatusContext(ctx, printer.IPAddress)
 	if err != nil {
 		p.observe(printer.ID, "OFFLINE", "")
 		log.Printf("[MOONRAKER POLLER] Failed to get status for %s: %v", printer.Name, err)

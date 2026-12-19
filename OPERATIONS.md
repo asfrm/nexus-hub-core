@@ -55,3 +55,11 @@ Build a package from a Git checkout with Go and PowerShell 7 on Windows x64 usin
 On interrupt or SIGTERM, manual and automatic dispatch stop accepting jobs. After HTTP shutdown, the dispatcher allows active submissions another ten seconds to finish. It then cancels outstanding network waits, records ambiguous transfers as UNCERTAIN unless matching telemetry has already advanced the job, and joins database-writing delivery workers before closing storage. Allow time for HTTP shutdown and final database writes in the service supervisor.
 
 An SDK operation may continue on the device after local cancellation. Inspect the physical device and its queue before resolving a job. Do not retry on timeout. A forced process exit relies on startup recovery.
+
+## Moonraker device addresses
+
+Enter a hostname or IP address with an optional port, such as printer.local:7125, 192.168.1.40:7125 or [fd00::40]:7125. An omitted port uses HTTP port 80. Do not include a scheme, credentials, path or query. Each new connection checks the resolved address and accepts only private IPv4, IPv6 unique-local or loopback addresses. Existing public, link-local or proxy-only destinations will no longer connect. Check these settings before upgrading. Limit access to the printer network to trusted devices.
+
+Core connects directly without an environment proxy and refuses redirects. The connection timeout is five seconds. Overall deadlines are five seconds for status and info, ten for file lists, thirty for commands and sixty for uploads. Response headers are limited to 64 KiB and decoded bodies to 1 MiB. A failed poll marks the printer offline and clears automatic readiness. Check the device before rearming. A failed upload acknowledgement remains ambiguous and must be reconciled before resubmission.
+
+These HTTP settings apply to Moonraker. The Bambu SDK manages its own MQTT and file transfer connections.
