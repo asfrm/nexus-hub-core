@@ -37,10 +37,13 @@ func (d *Database) SetAuto(on bool) error {
 func (d *Database) Reserve(job, cluster, printer int64, auto bool) error {
 	return changed(d.Conn.Exec(`UPDATE print_jobs SET status='RESERVED',target_cluster_id=?,target_printer_id=?
  WHERE id=? AND status='PENDING'
+ AND NOT EXISTS(SELECT 1 FROM job_review WHERE job_id=print_jobs.id AND blocked=1)
  AND EXISTS(SELECT 1 FROM printers p JOIN clusters c ON c.id=p.cluster_id JOIN observations o ON o.printer_id=p.id
- WHERE p.id=? AND c.id=? AND c.is_enabled=1 AND p.status='IDLE' AND o.seen>=?
+ WHERE p.id=? AND `+permittedDevice+` AND c.id=? AND c.is_enabled=1 AND p.status='IDLE' AND o.seen>=?
  AND (c.target_model=print_jobs.printer_model OR (?=0 AND print_jobs.printer_model IN ('','Unknown','Generic')))
- AND (?=0 OR (print_jobs.printer_model NOT IN ('','Unknown','Generic') AND NOT EXISTS(SELECT 1 FROM job_events WHERE job_id=print_jobs.id AND status='FAILED') AND EXISTS(SELECT 1 FROM ready WHERE printer_id=p.id AND expires>=unixepoch()) AND (SELECT value FROM settings WHERE key='auto')='1')))
+ AND (?=0 OR (EXISTS(SELECT 1 FROM job_review WHERE job_id=print_jobs.id AND eligible=1)
+ AND (p.printer_type<>'BAMBULAB' OR EXISTS(SELECT 1 FROM external_ready WHERE printer_id=p.id))
+ AND print_jobs.printer_model NOT IN ('','Unknown','Generic') AND NOT EXISTS(SELECT 1 FROM job_events WHERE job_id=print_jobs.id AND status='FAILED') AND EXISTS(SELECT 1 FROM ready WHERE printer_id=p.id AND expires>=unixepoch()) AND (SELECT value FROM settings WHERE key='auto')='1')))
  AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=? AND status IN ('RESERVED','ASSIGNED','UPLOADING','STARTING','PRINTING','UNCERTAIN'))`, cluster, printer, job, printer, cluster, time.Now().Unix()-15, auto, auto, printer))
 }
 func (d *Database) Transition(id int64, from, to string) error {
@@ -137,20 +140,52 @@ func (d *Database) Observe(printer int64, state, file string) error {
 const recoverable = "(status IN ('UNCERTAIN','STARTING') OR (status='PRINTING' AND EXISTS (SELECT 1 FROM printers p JOIN observations o ON o.printer_id=p.id WHERE p.id=print_jobs.target_printer_id AND p.status='IDLE' AND o.seen>=unixepoch()-15)))"
 
 func (d *Database) Resolve(id int64) error {
-	return changed(d.Conn.Exec("UPDATE print_jobs SET status='FAILED',completed_at=? WHERE id=? AND "+recoverable, time.Now(), id))
+	tx, err := d.Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Only observed starts have history. No duration or spool delta can be
+	// inferred from a missing terminal report.
+	if err = changed(tx.Exec("UPDATE print_jobs SET status=CASE WHEN started_at IS NULL THEN 'FAILED' ELSE 'UNKNOWN' END,completed_at=? WHERE id=? AND "+recoverable, time.Now(), id)); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO print_history(job_id,filename,filament_type,printer_model,printer_id,printer_name,cluster_id,cluster_name,estimated_time_s,actual_time_s,status,failure_reason,started_at,completed_at)
+ SELECT j.id,j.filename,coalesce(j.filament_type,''),j.printer_model,p.id,p.name,c.id,c.name,coalesce(j.estimated_time_s,0),0,j.status,'Operator resolved missed completion. Duration and consumption unknown.',j.started_at,j.completed_at
+ FROM print_jobs j JOIN printers p ON p.id=j.target_printer_id JOIN clusters c ON c.id=j.target_cluster_id WHERE j.id=? AND j.status='UNKNOWN'`, id)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (d *Database) Available(id int64) bool {
 	var n int
-	e := d.Conn.QueryRow(`SELECT count(*) FROM printers p JOIN observations o ON p.id=o.printer_id WHERE p.id=? AND p.status='IDLE' AND o.seen>=? AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=p.id AND status IN ('RESERVED','ASSIGNED','UPLOADING','STARTING','UNCERTAIN','PRINTING'))`, id, time.Now().Unix()-15).Scan(&n)
+	e := d.Conn.QueryRow(`SELECT count(*) FROM printers p JOIN observations o ON p.id=o.printer_id WHERE p.id=? AND `+permittedDevice+` AND p.status='IDLE' AND o.seen>=? AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=p.id AND status IN ('RESERVED','ASSIGNED','UPLOADING','STARTING','UNCERTAIN','PRINTING'))`, id, time.Now().Unix()-15).Scan(&n)
 	return e == nil && n == 1
 }
 
 // One clearance permits one automatic dispatch. It expires on restart or any non-idle report.
 func (d *Database) Arm(id int64) error {
-	if !d.Available(id) {
-		return ErrConflict
+	return d.ArmWithMaterial(id, false)
+}
+func (d *Database) ArmWithMaterial(id int64, external bool) error {
+	tx, err := d.Conn.Begin()
+	if err != nil {
+		return err
 	}
-	return changed(d.Conn.Exec(`INSERT OR REPLACE INTO ready SELECT id,unixepoch()+900 FROM printers WHERE id=? AND status='IDLE' AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=? AND status IN ('RESERVED','UPLOADING','STARTING','PRINTING','UNCERTAIN'))`, id, id))
+	defer tx.Rollback()
+	if err = changed(tx.Exec(`INSERT OR REPLACE INTO ready SELECT p.id,unixepoch()+900 FROM printers p JOIN observations o ON o.printer_id=p.id WHERE p.id=? AND `+permittedDevice+` AND p.status='IDLE' AND o.seen>=unixepoch()-15 AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE target_printer_id=p.id AND status IN ('RESERVED','ASSIGNED','UPLOADING','STARTING','PRINTING','UNCERTAIN'))`, id)); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM external_ready WHERE printer_id=?", id); err != nil {
+		return err
+	}
+	if external {
+		if _, err = tx.Exec("INSERT INTO external_ready VALUES(?)", id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (d *Database) Ready(id int64) bool {
 	var n int

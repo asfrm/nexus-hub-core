@@ -83,6 +83,9 @@ func (s *Scheduler) runScheduler() {
 
 	// Try to assign each pending job
 	for _, job := range pendingJobs {
+		if !job.AutoEligible {
+			continue
+		}
 		assigned := s.tryAssignJobWithWearLeveling(job, clusters, wearScoreMap)
 		if assigned {
 			break // Assign one job per cycle to avoid overwhelming

@@ -80,6 +80,9 @@ func execute(req *http.Request, timeout time.Duration, allowCreated bool) ([]byt
 	defer resp.Body.Close()
 	accepted := resp.StatusCode == http.StatusOK || (allowCreated && resp.StatusCode == http.StatusCreated)
 	if !accepted {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, fmt.Errorf("%w: HTTP status %d", ErrRejected, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("printer HTTP status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))

@@ -10,6 +10,17 @@ A 3D printer farm management system for Moonraker/Klipper and Bambu Lab printers
 
 This build is for supervised testing. The integration suite uses a mock Moonraker server. Physical printers and Bambu LAN transfers still require validation.
 
+## Compatible components
+
+| Component | Pinned version | Use |
+|---|---|---|
+| [Bambu SDK](https://github.com/asfrm/bambusdk-go/releases/tag/v1.1.0) | v1.1.0 | LAN telemetry, file transfer and commands |
+| [Moonraker SDK](https://github.com/asfrm/moonrakersdk-go/releases/tag/v0.1.0) | v0.1.0 | Parity tests alongside the native Core adapter |
+| [Dashboard](https://github.com/asfrm/nexus-hub-dashboard/releases/tag/v0.1.0) | v0.1.0 | Operator UI and browser contract tests |
+
+Standalone and Docker builds resolve the SDKs through Go modules. The
+[component workspace](OPERATIONS.md#local-component-integration) is optional.
+
 ## 🚀 Quick Start
 
 ### Windows
@@ -86,7 +97,7 @@ nexus-hub-core/
 
 ### Bambu Lab Integration
 
-Bambu integration uses FTP and MQTT. The dashboard selects one tray, while the API accepts a mapping array.
+Bambu integration uses FTP and MQTT. Choose an external spool explicitly or provide a single occupied AMS tray in the mapping array. Multiple materials remain blocked until complete mappings are supported.
 
 ### Moonraker/Klipper Integration
 

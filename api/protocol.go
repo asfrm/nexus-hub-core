@@ -116,3 +116,11 @@ func (h *Hub) Unsubscribe(ch <-chan NexusPacket) {
 		close(c)
 	}
 }
+
+// CommandResult distinguishes transport submission from execution by the device.
+type CommandResult struct {
+	ID        int64  `json:"command_id"`
+	PrinterID int64  `json:"printer_id"`
+	Action    string `json:"action"`
+	State     string `json:"state"`
+}

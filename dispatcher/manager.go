@@ -12,6 +12,7 @@ import (
 	"nexus-hub-core/printer/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -32,6 +33,7 @@ func ValidateTarget(kind, filename string, ams bool, mapping []int) error {
 
 // Manager shares admission and delivery ownership across HTTP and scheduling.
 type Manager struct {
+	sessions  Sessions
 	life      context.Context
 	transfers context.Context
 	cancel    context.CancelFunc
@@ -59,7 +61,16 @@ func (m *Manager) Drain(grace time.Duration) {
 	m.cancel()
 }
 
+// UseSessions attaches the poller before the scheduler and HTTP server start.
+func (m *Manager) UseSessions(s Sessions) { m.sessions = s }
 func (m *Manager) Dispatch(id, cluster, printer int64, auto, ams bool, mapping []int) error {
+	return m.dispatch(id, cluster, printer, auto, &ams, mapping)
+}
+func (m *Manager) Assign(id, cluster, printer int64, ams *bool, mapping []int) error {
+	return m.dispatch(id, cluster, printer, false, ams, mapping)
+}
+func (m *Manager) dispatch(id, cluster, printer int64, auto bool, choice *bool, mapping []int) error {
+	ams := choice != nil && *choice
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopping || m.life.Err() != nil {
@@ -90,13 +101,35 @@ func (m *Manager) Dispatch(id, cluster, printer int64, auto, ams bool, mapping [
 					return err
 				}
 			}
+			if p.PrinterType == "BAMBULAB" {
+				if choice == nil {
+					return fmt.Errorf("choose AMS or external spool")
+				}
+				if !ams && len(mapping) != 0 {
+					return fmt.Errorf("unexpected tray for external spool")
+				}
+				if ams && len(mapping) != 1 {
+					return fmt.Errorf("select one occupied tray")
+				}
+			}
 			if err := ValidateTarget(p.PrinterType, job.Filename, ams, mapping); err != nil {
 				return err
 			}
 			if m.life.Err() != nil {
 				return db.ErrConflict
 			}
+			var provider types.BambuSession
 			if p.PrinterType == "BAMBULAB" {
+				provider = m.session(p.ID)
+				if provider == nil || !provider.IsConnected() {
+					return db.ErrConflict
+				}
+				if err := provider.CheckWrite(); err != nil {
+					return err
+				}
+				if ams && !provider.TrayAvailable(mapping[0]) {
+					return fmt.Errorf("selected tray unavailable or stale")
+				}
 				// Acquire before reservation so an upload never waits on stale clearance.
 				select {
 				case bambuSlot <- struct{}{}:
@@ -110,14 +143,15 @@ func (m *Manager) Dispatch(id, cluster, printer int64, auto, ams bool, mapping [
 				}
 				return e
 			}
-			m.workers.Go(func() { deliver(m.transfers, d, m.hub, job, p, ams, mapping) })
+			mapping = slices.Clone(mapping)
+			m.workers.Go(func() { m.deliver(m.transfers, d, m.hub, job, p, provider, ams, mapping) })
 			return nil
 		}
 	}
 	return db.ErrConflict
 }
 
-func deliver(ctx context.Context, d *db.Database, h *api.Hub, j db.PrintJob, p db.Printer, ams bool, mapping []int) {
+func (m *Manager) deliver(ctx context.Context, d *db.Database, h *api.Hub, j db.PrintJob, p db.Printer, provider types.BambuSession, ams bool, mapping []int) {
 	releaseSlot := p.PrinterType == "BAMBULAB"
 	defer func() {
 		if releaseSlot {
@@ -144,13 +178,12 @@ func deliver(ctx context.Context, d *db.Database, h *api.Hub, j db.PrintJob, p d
 			result := make(chan error, 1)
 			go func() {
 				defer func() { <-bambuSlot }()
-				result <- submitBambu(ctx, p, j, path, ams, mapping)
+				result <- m.submitBambu(ctx, p, j, path, provider, ams, mapping)
 			}()
 			next = "UNCERTAIN"
 			select {
 			case err = <-result:
-				var preflight *beforeSubmission
-				if errors.As(err, &preflight) {
+				if errors.Is(err, types.ErrWritePrecondition) {
 					next = "FAILED"
 				}
 			case <-ctx.Done():
@@ -176,23 +209,26 @@ func deliver(ctx context.Context, d *db.Database, h *api.Hub, j db.PrintJob, p d
 	h.Send(api.NexusPacket{EventType: "SYSTEM_LOG", Log: &api.LogPayload{Module: "DISPATCH", Level: level, Message: fmt.Sprintf("Job %d on printer %d: %s", j.ID, p.ID, confirmed), Timestamp: time.Now()}})
 }
 
-type beforeSubmission struct{ error }
-
-func submitBambu(ctx context.Context, p db.Printer, j db.PrintJob, path string, ams bool, mapping []int) error {
+func (m *Manager) submitBambu(ctx context.Context, p db.Printer, j db.PrintJob, path string, provider types.BambuSession, ams bool, mapping []int) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return &beforeSubmission{err}
+		return fmt.Errorf("%w: %w", types.ErrWritePrecondition, err)
 	}
-	if err = ctx.Err(); err != nil {
-		return &beforeSubmission{err}
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", types.ErrWritePrecondition, err)
+		}
+		if provider == nil || provider != m.session(p.ID) || !provider.IsConnected() {
+			return fmt.Errorf("%w: Bambu session changed or disconnected", types.ErrWritePrecondition)
+		}
+		if ams && !provider.TrayAvailable(mapping[0]) {
+			return fmt.Errorf("%w: selected tray unavailable or stale", types.ErrWritePrecondition)
+		}
+		return nil
 	}
-	provider := bambu.NewBambuProvider(types.PrinterConfig{PrinterID: p.ID, Address: p.IPAddress, Extra: map[string]string{"local_ip": p.IPAddress, "access_code": p.AccessCode, "serial": p.Serial}})
-	if err = provider.Connect(ctx); err != nil {
-		return &beforeSubmission{err}
+	if err := check(); err != nil {
+		return err
 	}
-	defer provider.Disconnect()
-	if err = ctx.Err(); err != nil {
-		return &beforeSubmission{err}
-	}
-	return provider.UploadAndPrint(ctx, types.PrintJob{Filename: j.Filename, FileData: data, Metadata: map[string]interface{}{"use_ams": ams, "ams_mapping": mapping}})
+	return provider.UploadAndPrint(ctx, types.PrintJob{Filename: j.Filename, FileData: data,
+		Metadata: map[string]interface{}{"use_ams": ams, "ams_mapping": mapping}, BeforeStart: check})
 }

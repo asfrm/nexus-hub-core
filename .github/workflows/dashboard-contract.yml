@@ -1,0 +1,51 @@
+name: Dashboard contract
+
+on:
+  workflow_dispatch:
+    inputs:
+      dashboard_sha:
+        description: Full commit SHA of the compatible asfrm/nexus-hub-dashboard build
+        required: false
+        type: string
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      # asfrm/nexus-hub-dashboard v0.1.0
+      DASHBOARD_SHA: ${{ inputs.dashboard_sha || 'eb9aec0b2e0e2b2e8d3ca0ac32b1af4e2b5164c6' }}
+    steps:
+      - name: Require an immutable Dashboard revision
+        run: '[[ "$DASHBOARD_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: asfrm/nexus-hub-dashboard
+          ref: ${{ env.DASHBOARD_SHA }}
+          path: components/nexus-hub-dashboard
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.2'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Core and Dashboard
+        run: |
+          go build -o "$RUNNER_TEMP/core" .
+          go -C components/nexus-hub-dashboard build -o "$RUNNER_TEMP/dashboard" .
+      - name: Run loopback contract
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node scripts/dashboard-contract.cjs "$RUNNER_TEMP/core" "$RUNNER_TEMP/dashboard"

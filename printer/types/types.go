@@ -3,8 +3,12 @@ package types
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrWritePrecondition means a printer command was blocked before publication.
+var ErrWritePrecondition = errors.New("printer write precondition failed")
 
 // PrinterType represents the vendor/type of printer
 type PrinterType string
@@ -52,6 +56,7 @@ type PrintJob struct {
 	FilamentType string
 	PrinterModel string
 	Metadata     map[string]interface{}
+	BeforeStart  func() error // Optional validation after transfer and before print start.
 }
 
 // PrinterCommand represents a command to send to a printer
@@ -113,3 +118,12 @@ type PrinterEvent struct {
 
 // EventHandler is a function that handles printer events
 type EventHandler func(event PrinterEvent)
+
+// BambuSession is the write side of the poller's existing MQTT connection.
+type BambuSession interface {
+	IsConnected() bool
+	CheckWrite() error
+	TrayAvailable(slot int) bool
+	SendCommand(context.Context, PrinterCommand) error
+	UploadAndPrint(context.Context, PrintJob) error
+}

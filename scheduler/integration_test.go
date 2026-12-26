@@ -57,7 +57,7 @@ func TestAutoDispatch(t *testing.T) {
 	must(d.AddSpool("PLA", "blue", "#0000ff", 100, 100, 1))
 	must(os.Mkdir("uploads", 0755))
 	must(os.WriteFile("uploads/one.gcode", []byte("G1 X1"), 0600))
-	must(d.Enqueue("one.gcode", "PLA", "M", 30, 10, ""))
+	must(d.EnqueueReviewed("one.gcode", "PLA", "M", 30, 10, "", db.Review{AutoEligible: true}))
 	status, e := moonraker.GetStatus(host)
 	must(e)
 	must(d.Observe(1, status.State, status.Filename))
@@ -111,5 +111,78 @@ func TestAutoDispatch(t *testing.T) {
 	must(e)
 	if len(h) != 1 || len(sp) != 1 || sp[0].Remaining != 90 || calls.Load() != 1 || d.Ready(1) {
 		t.Fatalf("history=%v spools=%v uploads=%d", h, sp, calls.Load())
+	}
+}
+
+func TestAutoDispatchSkipsIneligibleQueueHead(t *testing.T) {
+	t.Chdir(t.TempDir())
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	uploads := make(chan string, 10)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/server/files/upload":
+			f, h, err := r.FormFile("file")
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			f.Close()
+			uploads <- h.Filename
+			w.WriteHeader(201)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer mock.Close()
+	d, err := db.NewDatabase("hub.db")
+	must(err)
+	defer d.Conn.Close()
+	must(d.CreateCluster("farm", "M"))
+	must(d.AddPrinter(1, "mock", strings.TrimPrefix(mock.URL, "http://"), "MOONRAKER", "", "", "", "", "", "", ""))
+	must(d.Observe(1, "standby", ""))
+	must(d.Arm(1))
+	must(os.Mkdir("uploads", 0755))
+	for _, name := range []string{"blocked.gcode", "one.gcode"} {
+		must(os.WriteFile("uploads/"+name, []byte("G1 X1"), 0600))
+	}
+	must(d.EnqueueReviewed("blocked.gcode", "PLA", "M", 30, 0, "", db.Review{Blocked: true}))
+	must(d.EnqueueReviewed("one.gcode", "PLA", "M", 30, 0, "", db.Review{AutoEligible: true}))
+	jobs, err := d.GetPendingJobs()
+	must(err)
+	if len(jobs) != 2 || jobs[0].AutoEligible || !jobs[1].AutoEligible {
+		t.Fatalf("unexpected queue order or eligibility: %+v", jobs)
+	}
+	hub := api.NewHub()
+	manager := dispatcher.New(t.Context(), d, hub)
+	defer manager.Drain(time.Second)
+	s := NewScheduler(d, hub, manager)
+	must(d.SetAuto(true))
+	s.runScheduler()
+	select {
+	case name := <-uploads:
+		if name != "one.gcode" {
+			t.Fatalf("uploaded %s", name)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("eligible job was not uploaded")
+	}
+	s.runScheduler()
+	manager.Drain(time.Second)
+	select {
+	case name := <-uploads:
+		t.Fatalf("unexpected additional upload %s", name)
+	default:
+	}
+	blocked, err := d.GetJobByID(jobs[0].ID)
+	must(err)
+	if blocked.Status != "PENDING" {
+		t.Fatalf("blocked job status = %s", blocked.Status)
 	}
 }

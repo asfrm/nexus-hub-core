@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"log"
 	"nexus-hub-core/api"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -15,6 +16,7 @@ type Database struct {
 
 // PrintJob represents a print job in the queue
 type PrintJob struct {
+	AutoEligible    bool       `json:"auto_eligible"`
 	ID              int64      `json:"id"`
 	Filename        string     `json:"filename"`
 	Filament        string     `json:"filament_type"`
@@ -74,6 +76,7 @@ type Cluster struct {
 
 // Printer represents a 3D printer
 type Printer struct {
+	Actions     []string   `json:"actions,omitempty"`
 	ID          int64      `json:"id"`
 	ClusterID   int64      `json:"cluster_id"`
 	Name        string     `json:"name"`
@@ -223,6 +226,21 @@ func (d *Database) setupTables() error {
 		`CREATE TRIGGER IF NOT EXISTS clear_ready AFTER UPDATE OF status ON printers WHEN NEW.status!='IDLE' BEGIN DELETE FROM ready WHERE printer_id=NEW.id; END`,
 		`UPDATE print_jobs SET thumbnail_url=coalesce(thumbnail_url,''),filament_weight_g=coalesce(filament_weight_g,0) WHERE thumbnail_url IS NULL OR filament_weight_g IS NULL`)
 	queries = append(queries, recoverySchema...)
+	queries = append(queries,
+		`CREATE TABLE IF NOT EXISTS job_review(job_id INTEGER PRIMARY KEY,eligible INTEGER NOT NULL,blocked INTEGER NOT NULL,reason TEXT NOT NULL)`,
+		// Old archives lack plate and material evidence even for manual dispatch.
+		`INSERT OR IGNORE INTO job_review(job_id,eligible,blocked,reason)
+		 SELECT id,0,1,'Re-upload this archive to verify its plate and material mapping'
+		 FROM print_jobs WHERE filename LIKE '%.3mf' AND status IN ('PENDING','FAILED')`,
+		`CREATE TABLE IF NOT EXISTS device_keys(printer_id INTEGER PRIMARY KEY,identity TEXT NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS by_identity ON device_keys(identity)`,
+		`CREATE TRIGGER IF NOT EXISTS forget_device AFTER DELETE ON printers BEGIN DELETE FROM device_keys WHERE printer_id=OLD.id; END`,
+		`CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,printer_id INTEGER NOT NULL,action TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()))`,
+		`CREATE INDEX IF NOT EXISTS active_commands ON commands(printer_id,state,action)`,
+		`UPDATE commands SET state='unknown' WHERE state='accepted'`,
+		`CREATE TABLE IF NOT EXISTS external_ready(printer_id INTEGER PRIMARY KEY)`,
+		`CREATE TRIGGER IF NOT EXISTS forget_external AFTER DELETE ON ready BEGIN DELETE FROM external_ready WHERE printer_id=OLD.printer_id; END`,
+		`DELETE FROM external_ready`)
 	queries = append(queries, `UPDATE printers SET status='OFFLINE'`, `UPDATE print_jobs SET status='UNCERTAIN' WHERE status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING')`)
 	tx, err := d.Conn.Begin()
 	if err != nil {
@@ -234,6 +252,9 @@ func (d *Database) setupTables() error {
 			return err
 		}
 	}
+	if err = indexDevices(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -243,13 +264,16 @@ func (d *Database) AddPrintJob(filename, filament, printerModel string, timeS ui
 	return d.Enqueue(filename, filament, printerModel, timeS, 0, "")
 }
 func (d *Database) Enqueue(filename, filament, model string, seconds uint64, grams float32, thumbnail string) error {
-	_, err := d.Conn.Exec(`INSERT INTO print_jobs(filename,filament_type,printer_model,estimated_time_s,status,created_at,filament_weight_g,thumbnail_url) VALUES(?,?,?,?,'PENDING',?,?,?)`, filename, filament, model, seconds, time.Now(), grams, thumbnail)
-	return err
+	review := Review{Reason: "Unverified metadata"}
+	if strings.HasSuffix(strings.ToLower(filename), ".3mf") {
+		review = Review{Blocked: true, Reason: "Re-upload this archive to verify its plate and material mapping"}
+	}
+	return d.EnqueueReviewed(filename, filament, model, seconds, grams, thumbnail, review)
 }
 
 func (d *Database) GetPendingJobs() ([]PrintJob, error) {
 	rows, err := d.Conn.Query(`
-		SELECT id, filename, filament_type, printer_model, estimated_time_s, coalesce(filament_weight_g,0), coalesce(thumbnail_url,''), status,
+		SELECT EXISTS(SELECT 1 FROM job_review WHERE job_id=print_jobs.id AND eligible=1 AND blocked=0), id, filename, filament_type, printer_model, estimated_time_s, coalesce(filament_weight_g,0), coalesce(thumbnail_url,''), status,
 		       target_cluster_id, target_printer_id, created_at, started_at, completed_at
 		FROM print_jobs
 		WHERE status = 'PENDING'
@@ -263,7 +287,7 @@ func (d *Database) GetPendingJobs() ([]PrintJob, error) {
 	jobs := []PrintJob{}
 	for rows.Next() {
 		var j PrintJob
-		if err := rows.Scan(&j.ID, &j.Filename, &j.Filament, &j.PrinterModel,
+		if err := rows.Scan(&j.AutoEligible, &j.ID, &j.Filename, &j.Filament, &j.PrinterModel,
 			&j.EstimatedTimeS, &j.FilamentWeight, &j.ThumbnailURL, &j.Status,
 			&j.TargetClusterID, &j.TargetPrinterID, &j.CreatedAt, &j.StartedAt, &j.CompletedAt); err != nil {
 			return nil, err
@@ -447,11 +471,20 @@ func (d *Database) GetClustersWithPrinters() ([]Cluster, error) {
 }
 
 func (d *Database) AddPrinter(clusterID int64, name, ip, printerType, serial, accessCode, username, password, accessToken, secret, extra string) error {
-	_, err := d.Conn.Exec(`
-		INSERT INTO printers (cluster_id, name, ip_address, printer_type, serial, access_code, username, password, access_token, secret, extra)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, clusterID, name, ip, printerType, serial, accessCode, username, password, accessToken, secret, extra)
-	return err
+	key := deviceKey(printerType, ip, serial)
+	tx, err := d.Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = changed(tx.Exec(`INSERT INTO printers (cluster_id,name,ip_address,printer_type,serial,access_code,username,password,access_token,secret,extra)
+ SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM device_keys WHERE identity=?)`, clusterID, name, ip, printerType, serial, accessCode, username, password, accessToken, secret, extra, key)); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO device_keys VALUES(last_insert_rowid(),?)", key); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *Database) UpdatePrinterStatus(id int64, status string) error {
@@ -467,7 +500,7 @@ func (d *Database) DeleteCluster(id int64) error {
 	defer tx.Rollback()
 
 	var active int
-	if err = tx.QueryRow("SELECT count(*) FROM print_jobs WHERE target_cluster_id=? AND status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING','UNCERTAIN','PRINTING')", id).Scan(&active); err != nil {
+	if err = tx.QueryRow("SELECT (SELECT count(*) FROM commands cmd JOIN printers p ON cmd.printer_id=p.id WHERE p.cluster_id=?1 AND cmd.state='accepted')+count(*) FROM print_jobs WHERE target_cluster_id=?1 AND status IN ('ASSIGNED','RESERVED','UPLOADING','STARTING','UNCERTAIN','PRINTING')", id).Scan(&active); err != nil {
 		return err
 	}
 	if active > 0 {
@@ -527,6 +560,11 @@ func (d *Database) GetSystemAnalytics() (map[string]interface{}, error) {
 	var totalPrints int64
 	d.Conn.QueryRow("SELECT COUNT(*) FROM print_history").Scan(&totalPrints)
 	analytics["total_prints"] = totalPrints
+	var unknown int
+	if err := d.Conn.QueryRow("SELECT count(*) FROM print_history WHERE status='UNKNOWN'").Scan(&unknown); err != nil {
+		return nil, err
+	}
+	analytics["unknown_outcomes"] = unknown
 
 	// Total print time
 	var totalTimeS int64

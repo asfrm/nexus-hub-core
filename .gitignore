@@ -63,3 +63,9 @@ node_modules/
 
 # Local agent instructions
 /AGENTS.md
+
+# Local companion checkouts remain independent Git repositories.
+/components/
+/go.work
+/go.work.sum
+/.serena/

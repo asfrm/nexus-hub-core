@@ -31,3 +31,9 @@ coverage.html
 *.key
 *.pem
 *.zip
+
+# Local multi-repository workspace and agent indexes
+components/
+go.work
+go.work.sum
+.serena/

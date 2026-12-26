@@ -101,7 +101,12 @@ func Store(d *db.Database, name string, src io.Reader) (string, *parser.Analysis
 		return "", nil, err
 	}
 	stored := filepath.Base(path)
-	if err = d.Enqueue(stored, a.FilamentType, a.PrinterModel, uint64(a.EstimatedTimeS), a.FilamentWeight, a.ThumbnailURL); err != nil {
+	if a.MaterialCount > 1 {
+		a.Blocked = true
+		a.AutoEligible = false
+		a.ReviewReason = "Multiple materials need a complete tray mapping, which is not yet supported"
+	}
+	if err = d.EnqueueReviewed(stored, a.FilamentType, a.PrinterModel, uint64(a.EstimatedTimeS), a.FilamentWeight, a.ThumbnailURL, db.Review{AutoEligible: a.AutoEligible, Blocked: a.Blocked, Reason: a.ReviewReason}); err != nil {
 		return "", nil, err
 	}
 	ok = true

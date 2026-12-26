@@ -3,7 +3,8 @@ module nexus-hub-core
 go 1.26.2
 
 require (
-	github.com/asfrm/bambusdk-go v1.0.5
+	github.com/asfrm/bambusdk-go v1.1.0
+	github.com/asfrm/moonrakersdk-go v0.1.0
 	github.com/gorilla/websocket v1.5.3
 	modernc.org/sqlite v1.29.5
 )

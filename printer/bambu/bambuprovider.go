@@ -4,14 +4,18 @@ package bambu
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"nexus-hub-core/printer/types"
+	"os"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/asfrm/bambusdk-go/ams"
 	"github.com/asfrm/bambusdk-go/filament"
 	"github.com/asfrm/bambusdk-go/printer"
 	"github.com/asfrm/bambusdk-go/states"
@@ -19,11 +23,13 @@ import (
 
 // BambuProvider implements PrinterProvider for Bambu Lab printers using bambusdk-go
 type BambuProvider struct {
-	config     types.PrinterConfig
-	printer    *printer.Printer
-	mu         sync.Mutex
-	caps       types.PrinterCapabilities
-	lastStatus *types.PrinterStatus
+	config        types.PrinterConfig
+	printer       *printer.Printer
+	mu            sync.Mutex
+	caps          types.PrinterCapabilities
+	lastStatus    *types.PrinterStatus
+	singleSession bool
+	connectedOnce bool
 }
 
 // NewBambuProvider creates a new Bambu Lab printer provider
@@ -49,6 +55,10 @@ func NewBambuProvider(config types.PrinterConfig) *BambuProvider {
 	serial := config.Extra["serial"]
 
 	bp.printer = printer.NewPrinter(ipAddress, accessCode, serial)
+	if sdk, ok := any(bp.printer.MQTTClient).(interface{ SetAutoReconnect(bool) }); ok {
+		sdk.SetAutoReconnect(false)
+		bp.singleSession = true
+	}
 
 	return bp
 }
@@ -61,12 +71,31 @@ func (b *BambuProvider) Connect(ctx context.Context) error {
 	if b.printer.MQTTClientConnected() {
 		return nil
 	}
+	if b.connectedOnce {
+		return fmt.Errorf("retired Bambu session")
+	}
 
 	log.Printf("[BAMBU] Connecting to %s (serial: %s)", b.config.Extra["local_ip"], b.config.Extra["serial"])
 
-	if err := b.printer.Connect(); err != nil {
+	if file := os.Getenv("NEXUS_BAMBU_CA_FILE"); file != "" {
+		trusted, ok := any(b.printer).(interface{ SetDeviceTrust(*x509.CertPool, string) })
+		if !ok {
+			return fmt.Errorf("installed Bambu SDK does not support device trust")
+		}
+		pem, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("read Bambu CA: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return fmt.Errorf("invalid Bambu CA bundle")
+		}
+		trusted.SetDeviceTrust(roots, b.config.Address)
+	}
+	if err := b.printer.ConnectWithContext(ctx); err != nil {
 		return fmt.Errorf("failed to connect to Bambu printer: %w", err)
 	}
+	b.connectedOnce = true
 
 	log.Printf("[BAMBU] Connected successfully")
 	return nil
@@ -85,6 +114,16 @@ func (b *BambuProvider) Disconnect() error {
 // IsConnected returns connection status
 func (b *BambuProvider) IsConnected() bool {
 	return b.printer.MQTTClientConnected()
+}
+
+func (b *BambuProvider) CheckWrite() error {
+	if !b.singleSession {
+		return fmt.Errorf("%w: installed Bambu SDK cannot bind writes to a single connection", types.ErrWritePrecondition)
+	}
+	if !b.IsConnected() {
+		return fmt.Errorf("%w: Bambu session disconnected", types.ErrWritePrecondition)
+	}
+	return nil
 }
 
 // GetStatus returns current printer status
@@ -141,15 +180,9 @@ func (b *BambuProvider) GetStatus(ctx context.Context) (*types.PrinterStatus, er
 	status.VendorData["light_state"] = b.printer.GetLightState()
 	status.VendorData["wifi_signal"] = b.printer.WifiSignal()
 
-	// --- FIXED: PERFECTLY INDEXED AMS SLOTS USING SLICE INDICES ---
-	rawAms := b.printer.AMSHub()
-
-	// 1. Determine how many slots we need based on connected AMS units (minimum 4)
-	maxSlots := 4
-	if rawAms != nil && len(rawAms.AMSHub) > 0 {
-		maxSlots = len(rawAms.AMSHub) * 4
-	}
-
+	rawAms := b.freshAMS()
+	// Index by physical slot, including sparse units such as 0 and 2.
+	const maxSlots = 16
 	// 2. Pre-fill the array with empty slots so the indexes never shift
 	spools := make([]map[string]interface{}, maxSlots)
 	for i := 0; i < maxSlots; i++ {
@@ -227,14 +260,31 @@ func (b *BambuProvider) SendCommand(ctx context.Context, cmd types.PrinterComman
 	defer b.mu.Unlock()
 
 	if !b.printer.MQTTClientConnected() {
-		return fmt.Errorf("not connected to printer")
+		return fmt.Errorf("%w: Bambu session disconnected", types.ErrWritePrecondition)
 	}
 
 	// Hardware safety check - don't send G-code while printing
-	if cmd.Type == "gcode" {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", types.ErrWritePrecondition, err)
+	}
+	if cmd.Type == "g28" || cmd.Type == "home" {
+		if err := b.CheckWrite(); err != nil {
+			return err
+		}
+	}
+	if cmd.Type == "gcode" || cmd.Type == "g28" || cmd.Type == "home" {
 		if b.printer.IsBusy() {
-			return fmt.Errorf("hardware safety lock: cannot send G-code while printer is busy (%s)",
-				b.printer.GetActivityDescription())
+			return fmt.Errorf("%w: cannot send G-code while printer is busy (%s)",
+				types.ErrWritePrecondition, b.printer.GetActivityDescription())
+		}
+	}
+
+	switch cmd.Type {
+	case "pause", "resume", "stop", "g28", "home", "light_on", "light_off":
+		if sdk, ok := any(b.printer.MQTTClient).(interface {
+			SendControlWithContext(context.Context, string) error
+		}); ok {
+			return sdk.SendControlWithContext(ctx, cmd.Type)
 		}
 	}
 
@@ -271,24 +321,45 @@ func (b *BambuProvider) SendCommand(ctx context.Context, cmd types.PrinterComman
 	default:
 		return fmt.Errorf("unsupported command: %s", cmd.Type)
 	}
+	if err == nil && !b.singleSession {
+		return fmt.Errorf("installed Bambu SDK cannot verify command submission")
+	}
 
 	return err
 }
 
-// UploadAndPrint uploads a file and starts printing
+// UploadAndPrint lets telemetry and controls continue during the FTPS transfer.
 func (b *BambuProvider) UploadAndPrint(ctx context.Context, job types.PrintJob) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if !b.printer.MQTTClientConnected() {
-		return fmt.Errorf("not connected to printer")
+	if err := b.CheckWrite(); err != nil {
+		return err
 	}
-
-	return submit(ctx, b.printer, job)
+	device, ok := any(b.printer).(submitter)
+	if !ok {
+		return fmt.Errorf("%w: installed Bambu SDK lacks separate upload and start operations", types.ErrWritePrecondition)
+	}
+	check := job.BeforeStart
+	job.BeforeStart = func() error {
+		if err := b.CheckWrite(); err != nil {
+			return err
+		}
+		if check != nil {
+			return check()
+		}
+		useAMS, _ := job.Metadata["use_ams"].(bool)
+		slots, _ := job.Metadata["ams_mapping"].([]int)
+		for _, slot := range slots {
+			if useAMS && !b.TrayAvailable(slot) {
+				return fmt.Errorf("%w: selected tray unavailable or stale", types.ErrWritePrecondition)
+			}
+		}
+		return nil
+	}
+	return submit(ctx, device, job)
 }
 
 type submitter interface {
-	SubmitPrintJob(io.Reader, string, any, bool, []int, bool, string) (string, error)
+	UploadFileWithContext(context.Context, io.Reader, string) (string, error)
+	StartPrintWithBedTypeContext(context.Context, string, any, bool, []int, []int, bool, string) error
 }
 
 // The SDK submits a 3MF plate over FTP and MQTT, not raw G-code.
@@ -320,18 +391,19 @@ func submit(ctx context.Context, device submitter, job types.PrintJob) error {
 	}
 	log.Printf("[BAMBU] Triggering print: %s | AMS: %v | Mapping: %v", job.Filename, useAMS, finalMapping)
 
-	// Submit print job via FTP + MQTT
-	_, err = device.SubmitPrintJob(
-		bytes.NewReader(job.FileData),
-		job.Filename,
-		1,            // Plate 1
-		useAMS,       // Use AMS boolean
-		finalMapping, // The 16-slot mapping array
-		false,        // flow calibration (can set to true if desired)
-		"",           // bed type (auto-detect)
-	)
-
-	return err
+	path, err := device.UploadFileWithContext(ctx, bytes.NewReader(job.FileData), job.Filename)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", types.ErrWritePrecondition, err)
+	}
+	if job.BeforeStart != nil {
+		if err := job.BeforeStart(); err != nil {
+			return err
+		}
+	}
+	return device.StartPrintWithBedTypeContext(ctx, path, 1, useAMS, finalMapping, nil, false, "")
 }
 
 // GetFileInfo retrieves information about a file
@@ -395,4 +467,29 @@ func mapSlots(slots []int) ([]int, error) {
 		out[i] = v
 	}
 	return out, nil
+}
+
+func (b *BambuProvider) TrayAvailable(slot int) bool {
+	hub := b.freshAMS()
+	if hub == nil || slot < 0 || slot >= 16 {
+		return false
+	}
+	unit := hub.AMSHub[slot/4]
+	if unit == nil {
+		return false
+	}
+	tray := unit.FilamentTrays[slot%4]
+	return tray != nil && tray.TrayInfoIdx != ""
+}
+
+func (b *BambuProvider) freshAMS() *ams.AMSHub {
+	if reports, ok := any(b.printer.MQTTClient).(interface {
+		AMSSnapshot() (*ams.AMSHub, time.Time)
+	}); ok && b.IsConnected() {
+		hub, at := reports.AMSSnapshot()
+		if time.Since(at) <= 15*time.Second {
+			return hub
+		}
+	}
+	return nil
 }

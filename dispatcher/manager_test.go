@@ -176,9 +176,11 @@ func TestShutdownDuringUpload(t *testing.T) {
 			must(os.Mkdir("uploads", 0700))
 			must(os.WriteFile("uploads/b.gcode", []byte("G1 X1"), 0600))
 			must(d.CreateCluster("c", "M"))
+			second := httptest.NewServer(server.Config.Handler)
+			defer second.Close()
 			for i, name := range []string{"b", "c"} {
 				id := int64(i + 1)
-				must(d.AddPrinter(1, name, strings.TrimPrefix(server.URL, "http://"), "MOONRAKER", "", "", "", "", "", "", ""))
+				must(d.AddPrinter(1, name, strings.TrimPrefix([]string{server.URL, second.URL}[i], "http://"), "MOONRAKER", "", "", "", "", "", "", ""))
 				must(d.AddPrintJob(name+".gcode", "PLA", "M", 1))
 				must(d.Observe(id, "idle", ""))
 			}

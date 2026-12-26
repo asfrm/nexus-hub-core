@@ -28,9 +28,9 @@ Restore verifies checksums, queued uploads and SQLite integrity before publishin
 
 Pollers must report idle within 15 seconds. Manual assignment requires matching cluster and printer IDs. Check the bed before submitting. An unknown or generic model requires manual verification. HTTP 202 acknowledges the reservation only. The queue stays at STARTING until matching file telemetry arrives. Completion requires an observed active job. Printers that rename files or finish between polls may require investigation.
 
-Automatic mode defaults off and persists. Use the dashboard or POST /api/automation with {"enabled":true}. Confirm an empty bed using POST /api/printers/ready with {"printer_id":1,"bed_clear":true}. One clearance allows one automatic start within 15 minutes. A restart or non-idle report clears it. Verify the selected cluster, material and queued files first. The scheduler checks every ten seconds. Automatic jobs do not select an AMS tray. Keep multi-material jobs manual. Consumption uses estimated grams and requires a single matching spool.
+Automatic mode defaults off and persists. Use the dashboard or POST /api/automation with {"enabled":true}. Confirm an empty bed using POST /api/printers/ready with {"printer_id":1,"bed_clear":true}. One clearance allows one automatic start within 15 minutes. A restart or non-idle report clears it. Verify the selected cluster, material and queued files first. The scheduler checks every ten seconds. Automatic jobs do not select an AMS tray. Multi-material jobs are blocked until complete tray mappings are available. Confirm external_spool=true on each Bambu automatic clearance. Consumption uses estimated grams and requires a single matching spool.
 
-If an acknowledgement is lost, check the device queue and actual print. The application avoids automatic retries. Only after confirming no active or queued copy, POST /api/jobs/resolve with {"job_id":1,"confirmed_not_printing":true} to mark an UNCERTAIN or STARTING job failed. A PRINTING job with a missed completion can also be resolved after physical confirmation while fresh telemetry shows IDLE. It remains reserved until resolved and cannot be requeued. After two minutes without matching telemetry, STARTING becomes UNCERTAIN. A printer with no fresh status for 15 seconds is marked offline at the next poll and loses any clearance.
+If an acknowledgement is lost, check the device queue and actual print. The application avoids automatic retries. Only after confirming no active or queued copy, POST /api/jobs/resolve with {"job_id":1,"confirmed_not_printing":true} to mark an UNCERTAIN or STARTING job failed. A PRINTING job with a missed completion can also be resolved after physical confirmation while fresh telemetry shows IDLE. It remains reserved until resolved as UNKNOWN and cannot be requeued. Unknown completions have no measured duration or spool debit. After two minutes without matching telemetry, STARTING becomes UNCERTAIN. A printer with no fresh status for 15 seconds is marked offline at the next poll and loses any clearance.
 
 Use GET /api/jobs/recovery for up to 100 unconfirmed or failed starts and GET /api/jobs/events?job_id=1 for the latest 100 transitions, newest first. Existing jobs receive a baseline entry on upgrade. After checking the device, use POST /api/jobs/requeue with the same confirmation payload for a failed pre-start attempt. This reuses the saved file and requires manual assignment. Missing files require a new upload. A print that has actually started cannot be requeued this way.
 
@@ -63,3 +63,49 @@ Enter a hostname or IP address with an optional port, such as printer.local:7125
 Core connects directly without an environment proxy and refuses redirects. The connection timeout is five seconds. Overall deadlines are five seconds for status and info, ten for file lists, thirty for commands and sixty for uploads. Response headers are limited to 64 KiB and decoded bodies to 1 MiB. A failed poll marks the printer offline and clears automatic readiness. Check the device before rearming. A failed upload acknowledgement remains ambiguous and must be reconciled before resubmission.
 
 These HTTP settings apply to Moonraker. The Bambu SDK manages its own MQTT and file transfer connections.
+
+## Review and device controls
+
+Uploads record a review decision with the job. Inspect the queue's review reason
+before manual assignment. Legacy jobs without verified metadata remain manual.
+Check duplicate printer identities when dispatch is blocked. Automatic clearance
+can include external_spool=true when the external material has been verified.
+
+Printer controls return a command ID. Check its result through
+GET /api/commands/{id} or the COMMAND_RESULT event. A submitted command still
+requires device telemetry to confirm its effect. Investigate unknown outcomes
+before sending another command. Bambu homing requires a fresh idle printer
+without an active job.
+
+## Local component integration
+
+Standalone releases use the versions in `go.mod`. Run `GOWORK=off go test -race -tags sdkparity ./printer/moonraker` to check the pinned SDK against the native client.
+
+The optional development workspace uses an ignored `go.work`. To reproduce it with the
+matching companion checkouts under `components/`, run this once if the file
+is missing.
+
+```sh
+go work init . ./components/bambusdk-go ./components/moonrakersdk-go ./components/nexus-hub-dashboard
+go list -m -f '{{.Dir}}' github.com/asfrm/bambusdk-go
+go test -race -tags sdkparity ./printer/moonraker
+```
+
+Verify the printed directory points to the updated local SDK. Core owns the
+MQTT reconnect cycle and rechecks the same session and AMS tray before the
+start command. With an older v1.0.5 dependency, Core blocks Bambu uploads
+and homing. Other legacy control commands can return an unknown result even
+when the SDK reported success. Check the device before retrying. The v1.1.0 pin provides session ownership and cancellable transfers.
+
+Run Go checks from the repository root with the workspace enabled to exercise
+these local versions together. Keep the native Moonraker transport and the
+poller-owned Bambu session in the dispatch path. Mixing legacy SDK clients with
+the current ownership and response handling can create competing connections
+or lose upload outcome information. Verify started, queued and stored-only
+uploads before changing transport integrations.
+
+## Bambu device trust
+
+For a verified LAN deployment set NEXUS_BAMBU_CA_FILE to a PEM bundle of trusted printer issuers and enroll the printer using an address covered by its certificate. Restart Core after rotating the bundle. If configured, a missing or invalid file, identity mismatch or legacy SDK without verification support prevents connection. Without the setting the SDK retains its legacy verification bypass. Both the pinned v1.1.0 SDK and the matching workspace support this setting.
+
+The current adapter selects plate 1 and the SDK defaults to a textured bed. Verify the bed type before submission. A single physical tray index from 0 to 15 is accepted. Automatic clearance is single-use and for the external spool only. Normalize hostname aliases before enrollment. An omitted Moonraker HTTP port means 80. Use an explicit port for other listeners.

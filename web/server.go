@@ -1,20 +1,16 @@
 package web
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"nexus-hub-core/dispatcher"
-
 	"net/http"
 	"nexus-hub-core/api"
 	"nexus-hub-core/db"
+	"nexus-hub-core/dispatcher"
 	"nexus-hub-core/parser"
-	"nexus-hub-core/printer/bambu"
 	"nexus-hub-core/printer/moonraker"
-	"nexus-hub-core/printer/types"
 	"nexus-hub-core/slicer"
 	"os"
 	"path/filepath"
@@ -208,7 +204,7 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			JobID      int64 `json:"job_id"`
 			ClusterID  int64 `json:"cluster_id"`
 			PrinterID  int64 `json:"printer_id"`
-			UseAMS     bool  `json:"use_ams"`
+			UseAMS     *bool `json:"use_ams"`
 			AMSMapping []int `json:"ams_mapping"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -216,7 +212,7 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			return
 		}
 
-		if err := manager.Dispatch(req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
+		if err := manager.Assign(req.JobID, req.ClusterID, req.PrinterID, req.UseAMS, req.AMSMapping); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -251,14 +247,15 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 	})
 	mux.HandleFunc("POST /api/printers/ready", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID    int64 `json:"printer_id"`
-			Clear bool  `json:"bed_clear"`
+			ID       int64 `json:"printer_id"`
+			Clear    bool  `json:"bed_clear"`
+			External bool  `json:"external_spool"`
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Clear {
 			http.Error(w, "bed clearance required", http.StatusBadRequest)
 			return
 		}
-		if err := database.Arm(req.ID); err != nil {
+		if err := database.ArmWithMaterial(req.ID, req.External); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -339,6 +336,11 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+		for i, c := range clusters {
+			for j, p := range c.Printers {
+				clusters[i].Printers[j].Actions = db.Actions(p.PrinterType)
+			}
+		}
 		json.NewEncoder(w).Encode(clusters)
 	})
 
@@ -409,6 +411,10 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			http.Error(w, "Bad JSON", http.StatusBadRequest)
 			return
 		}
+		if req.PrinterType == "BAMBULAB" && strings.TrimSpace(req.Serial) == "" {
+			http.Error(w, "printer serial required", http.StatusBadRequest)
+			return
+		}
 		if req.PrinterType == "MOONRAKER" {
 			if err := moonraker.ValidateAddress(req.IP); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -416,6 +422,10 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			}
 		}
 		if err := database.AddPrinter(req.ClusterID, req.Name, req.IP, req.PrinterType, req.Serial, req.AccessCode, req.Username, req.Password, req.AccessToken, "", req.Extra); err != nil {
+			if err == db.ErrConflict {
+				http.Error(w, "printer already registered", http.StatusConflict)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -424,66 +434,7 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 		json.NewEncoder(w).Encode(map[string]bool{"success": true})
 	})
 
-	mux.HandleFunc("/api/printers/control", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-		if err != nil {
-			http.Error(w, "Invalid ID", http.StatusBadRequest)
-			return
-		}
-		action := r.URL.Query().Get("action")
-
-		clusters, err := database.GetClustersWithPrinters()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		for _, c := range clusters {
-			for _, p := range c.Printers {
-				if p.ID == id {
-					if (action == "g28" || action == "home") && !database.Available(p.ID) {
-						hub.Send(api.NexusPacket{
-							EventType: "SYSTEM_LOG",
-							Log: &api.LogPayload{
-								Module:    "WEB",
-								Level:     "ERROR",
-								Message:   fmt.Sprintf("Hardware safety lock: Cannot home while printing (status: %s)", p.Status),
-								Timestamp: time.Now(),
-							},
-						})
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusForbidden)
-						json.NewEncoder(w).Encode(map[string]string{
-							"error":  "Cannot send G-code while printer is printing or paused",
-							"status": p.Status,
-						})
-						return
-					}
-
-					if p.PrinterType == "BAMBULAB" {
-						go sendBambuCommand(p, action, hub)
-					} else {
-						go func(printerIP string) {
-							if err := moonraker.SendCommand(printerIP, action); err != nil {
-								hub.Send(api.NexusPacket{
-									EventType: "SYSTEM_LOG",
-									Log: &api.LogPayload{
-										Module:    "WEB",
-										Level:     "ERROR",
-										Message:   fmt.Sprintf("Failed to send command '%s' to printer: %v", action, err),
-										Timestamp: time.Now(),
-									},
-								})
-							}
-						}(p.IPAddress)
-					}
-				}
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]bool{"success": true})
-	})
-
+	commandRoutes(mux, database, manager)
 	// --- 4. SETUP WIZARD ---
 	mux.HandleFunc("/api/setup/analyze-gcode", func(w http.ResponseWriter, r *http.Request) {
 		file, handler, err := r.FormFile("file")
@@ -564,6 +515,10 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			return
 		}
 
+		if strings.TrimSpace(req.Serial) == "" {
+			http.Error(w, "printer serial required", http.StatusBadRequest)
+			return
+		}
 		// Add printer to database
 		extra := map[string]string{
 			"serial":      req.Serial,
@@ -588,6 +543,10 @@ func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) ht
 			string(extraJSON),
 		)
 		if err != nil {
+			if err == db.ErrConflict {
+				http.Error(w, "printer already registered", http.StatusConflict)
+				return
+			}
 			http.Error(w, "Failed to add printer: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -681,83 +640,4 @@ func handleSlicerUpload(database *db.Database, hub *api.Hub) http.HandlerFunc {
 			},
 		})
 	}
-}
-
-func sendBambuCommand(p db.Printer, action string, hub *api.Hub) {
-	config := types.PrinterConfig{
-		PrinterID: p.ID,
-		Address:   p.IPAddress,
-		Extra: map[string]string{
-			"local_ip":    p.IPAddress,
-			"access_code": p.AccessCode,
-			"serial":      p.Serial,
-		},
-	}
-	provider := bambu.NewBambuProvider(config)
-
-	ctx := context.Background()
-	if err := provider.Connect(ctx); err != nil {
-		hub.Send(api.NexusPacket{
-			EventType: "SYSTEM_LOG",
-			Log: &api.LogPayload{
-				Module:    "WEB",
-				Level:     "ERROR",
-				Message:   fmt.Sprintf("Failed to connect to Bambu %s: %v", p.Name, err),
-				Timestamp: time.Now(),
-			},
-		})
-		return
-	}
-	defer provider.Disconnect()
-
-	var cmd types.PrinterCommand
-	switch action {
-	case "pause":
-		cmd.Type = "pause"
-	case "resume":
-		cmd.Type = "resume"
-	case "stop":
-		cmd.Type = "stop"
-	case "g28", "home":
-		cmd.Type = "g28"
-	case "light_on":
-		cmd.Type = "light_on"
-	case "light_off":
-		cmd.Type = "light_off"
-	default:
-		hub.Send(api.NexusPacket{
-			EventType: "SYSTEM_LOG",
-			Log: &api.LogPayload{
-				Module:    "WEB",
-				Level:     "WARN",
-				Message:   fmt.Sprintf("Unknown command '%s' for Bambu %s", action, p.Name),
-				Timestamp: time.Now(),
-			},
-		})
-		return
-	}
-
-	if err := provider.SendCommand(ctx, cmd); err != nil {
-		hub.Send(api.NexusPacket{
-			EventType: "SYSTEM_LOG",
-			Log: &api.LogPayload{
-				Module:    "WEB",
-				Level:     "ERROR",
-				Message:   fmt.Sprintf("Failed to send command '%s' to Bambu %s: %v", action, p.Name, err),
-				Timestamp: time.Now(),
-			},
-		})
-		return
-	}
-
-	log.Printf("[WEB] Command sent successfully to Bambu %s: %s", p.Name, action)
-	hub.Send(api.NexusPacket{
-		EventType: "SYSTEM_LOG",
-		Log: &api.LogPayload{
-			Module:    "WEB",
-			Level:     "INFO",
-			Message:   fmt.Sprintf("Sent command '%s' to Bambu %s", action, p.Name),
-			Timestamp: time.Now(),
-		},
-	})
 }

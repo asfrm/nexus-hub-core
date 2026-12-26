@@ -1,5 +1,7 @@
-github.com/asfrm/bambusdk-go v1.0.5 h1:hR8U+FteCDDnk/SpLTi+UMueY9Zd9Qp/Ddk6/qUa03A=
-github.com/asfrm/bambusdk-go v1.0.5/go.mod h1:Ga9mTBexTNcrMVBjZKZo9kbEpfrve1zMYwkYMhhCGkk=
+github.com/asfrm/bambusdk-go v1.1.0 h1:eJYs44TNpLAPQnEFBxq7sj5J+KaqNw7mnWD05hsIWGA=
+github.com/asfrm/bambusdk-go v1.1.0/go.mod h1:Ga9mTBexTNcrMVBjZKZo9kbEpfrve1zMYwkYMhhCGkk=
+github.com/asfrm/moonrakersdk-go v0.1.0 h1:vhylSr4ZkbtD0gnyKlwCuBrk8zZAWBobRzXd+KznIRI=
+github.com/asfrm/moonrakersdk-go v0.1.0/go.mod h1:bU9m8AbBiS6IysVAugDVrxgjgELfXJOlI7caFXVrbx0=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=

@@ -3,6 +3,7 @@ package moonraker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -59,6 +60,12 @@ func UploadAndPrintContext(ctx context.Context, printerIP, filePath string) erro
 
 // SendCommand submits a supported printer control action.
 func SendCommand(printerIP, action string) error {
+	return SendCommandContext(context.Background(), printerIP, action)
+}
+
+var ErrRejected = errors.New("printer rejected command")
+
+func SendCommandContext(ctx context.Context, printerIP, action string) error {
 	var endpoint string
 	switch action {
 	case "pause":
@@ -73,7 +80,7 @@ func SendCommand(printerIP, action string) error {
 		return fmt.Errorf("unknown action: %s", action)
 	}
 
-	req, err := request(context.Background(), http.MethodPost, printerIP, endpoint, nil)
+	req, err := request(ctx, http.MethodPost, printerIP, endpoint, nil)
 	if err != nil {
 		return err
 	}

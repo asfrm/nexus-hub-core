@@ -146,10 +146,14 @@ func run(path, key, addr string, debug bool) error {
 
 	// Start printer status poller
 	poller := printer.NewPoller(database, hub)
-	go poller.Start(ctx)
+	pollCtx, stopPoller := context.WithCancel(context.Background())
+	defer stopPoller()
+	pollDone := make(chan struct{})
+	go func() { defer close(pollDone); poller.Start(pollCtx) }()
 
 	// Start job scheduler
 	manager := dispatcher.New(ctx, database, hub)
+	manager.UseSessions(poller)
 	sched := scheduler.NewScheduler(database, hub, manager)
 	schedDone := make(chan struct{})
 	go func() { defer close(schedDone); sched.Start(ctx) }()
@@ -157,6 +161,8 @@ func run(path, key, addr string, debug bool) error {
 	err = web.Serve(ctx, listener, database, hub, manager, key)
 	cancel()
 	manager.Drain(10 * time.Second)
+	stopPoller()
+	<-pollDone
 	<-schedDone
 	hub.Close()
 	<-eventsDone

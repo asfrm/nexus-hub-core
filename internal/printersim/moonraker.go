@@ -14,6 +14,8 @@ type Moonraker struct {
 	state, file string
 	uploads     int
 	DropNextAck bool // configure before serving
+	QueueUpload bool // configure before serving
+	StoreOnly   bool // configure before serving
 }
 
 func (m *Moonraker) Observe(state, file string) {
@@ -44,7 +46,12 @@ func (m *Moonraker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.Close()
 		m.mu.Lock()
 		m.uploads++
-		if r.FormValue("print") == "true" {
+		started, queued := false, false
+		if r.FormValue("print") == "true" && !m.StoreOnly {
+			queued = m.QueueUpload
+			started = !queued
+		}
+		if started {
 			m.state, m.file = "printing", h.Filename
 		}
 		drop := m.DropNextAck
@@ -53,8 +60,12 @@ func (m *Moonraker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if drop {
 			panic(http.ErrAbortHandler)
 		}
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(map[string]string{"result": "ok"})
+		json.NewEncoder(w).Encode(map[string]any{
+			"item":   map[string]string{"root": "gcodes", "path": h.Filename},
+			"action": "create_file", "print_started": started, "print_queued": queued,
+		})
 		return
 	case "/printer/objects/query":
 		m.mu.Lock()
