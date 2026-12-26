@@ -60,3 +60,6 @@ node_modules/
 .nexus-stage-*/
 **/uploads/
 **/manifest.json
+
+# Local agent instructions
+/AGENTS.md

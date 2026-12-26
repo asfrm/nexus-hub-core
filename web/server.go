@@ -25,7 +25,7 @@ import (
 
 var Version = "dev"
 
-func routes(database *db.Database, hub *api.Hub) http.Handler {
+func routes(database *db.Database, hub *api.Hub, manager *dispatcher.Manager) http.Handler {
 	mux := http.NewServeMux()
 
 	// --- 1. SERVICE ROUTES ---
@@ -216,7 +216,7 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 			return
 		}
 
-		if err := dispatcher.Dispatch(database, hub, req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
+		if err := manager.Dispatch(req.JobID, req.ClusterID, req.PrinterID, false, req.UseAMS, req.AMSMapping); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -408,6 +408,12 @@ func routes(database *db.Database, hub *api.Hub) http.Handler {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "Bad JSON", http.StatusBadRequest)
 			return
+		}
+		if req.PrinterType == "MOONRAKER" {
+			if err := moonraker.ValidateAddress(req.IP); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		if err := database.AddPrinter(req.ClusterID, req.Name, req.IP, req.PrinterType, req.Serial, req.AccessCode, req.Username, req.Password, req.AccessToken, "", req.Extra); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

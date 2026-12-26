@@ -137,3 +137,9 @@ SQLite stores clusters, printers, queued jobs, print history, spool inventory an
 ## 📄 License
 
 MIT License - See [LICENSE](LICENSE) for details.
+
+## Engineering references
+
+- [Dashboard API contract](docs/dashboard-api.md)
+- [Architecture and security review](docs/architecture-review.md)
+- [Coverage, benchmarks and printer simulation](docs/quality.md)

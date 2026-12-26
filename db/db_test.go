@@ -341,3 +341,23 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatal("partial output")
 	}
 }
+
+func BenchmarkObserveIdle(b *testing.B) {
+	d, err := NewDatabase(filepath.Join(b.TempDir(), "bench.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Conn.Close()
+	if err = d.CreateCluster("c", "M"); err != nil {
+		b.Fatal(err)
+	}
+	if err = d.AddPrinter(1, "p", "localhost", "MOONRAKER", "", "", "", "", "", "", ""); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err = d.Observe(1, "idle", ""); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

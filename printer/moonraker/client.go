@@ -2,6 +2,7 @@ package moonraker
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -11,48 +12,52 @@ import (
 	"time"
 )
 
-// UploadAndPrint загружает G-Code на принтер и сразу запускает печать
 func UploadAndPrint(printerIP, filePath string) error {
+	return UploadAndPrintContext(context.Background(), printerIP, filePath)
+}
+
+func UploadAndPrintContext(ctx context.Context, printerIP, filePath string) error {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return fmt.Errorf("ошибка открытия файла: %v", err)
+		return err
 	}
 	defer file.Close()
 
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	_, err = writer.CreateFormFile("file", filepath.Base(filePath))
 	if err != nil {
 		return err
 	}
-	io.Copy(part, file)
-
-	// Флаг 'print=true' заставляет Moonraker начать печать сразу после загрузки
-	_ = writer.WriteField("print", "true")
-	writer.Close()
-
-	url := fmt.Sprintf("http://%s/server/files/upload", printerIP)
-	req, err := http.NewRequest("POST", url, body)
+	// Buffer only the multipart framing and stream the file with a known length.
+	prefixLen := body.Len()
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
+
+	if err = writer.WriteField("print", "true"); err != nil {
+		return err
+	}
+	if err = writer.Close(); err != nil {
+		return err
+	}
+
+	frame := body.Bytes()
+	stream := io.MultiReader(bytes.NewReader(frame[:prefixLen]), io.LimitReader(file, info.Size()), bytes.NewReader(frame[prefixLen:]))
+	req, err := request(ctx, http.MethodPost, printerIP, "/server/files/upload", stream)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(frame)) + info.Size()
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("request to Moonraker failed: %d", resp.StatusCode)
-	}
-	return nil
+	_, err = execute(req, 60*time.Second, true)
+	return err
 }
 
-// SendCommand отправляет команды управления: pause, resume, stop, estop
+// SendCommand submits a supported printer control action.
 func SendCommand(printerIP, action string) error {
 	var endpoint string
 	switch action {
@@ -68,21 +73,10 @@ func SendCommand(printerIP, action string) error {
 		return fmt.Errorf("unknown action: %s", action)
 	}
 
-	url := fmt.Sprintf("http://%s%s", printerIP, endpoint)
-	req, err := http.NewRequest("POST", url, nil)
+	req, err := request(context.Background(), http.MethodPost, printerIP, endpoint, nil)
 	if err != nil {
 		return err
 	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("printer rejected command: %d", resp.StatusCode)
-	}
-	return nil
+	_, err = execute(req, 30*time.Second, false)
+	return err
 }

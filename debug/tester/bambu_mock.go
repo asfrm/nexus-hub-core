@@ -16,7 +16,7 @@ func StartBambuMock(ip string, port int) *BambuMock {
 
 	// Mock MQTT (port 1883)
 	go func() {
-		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", 1883))
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", ip, port))
 		if err != nil {
 			log.Printf("[Bambu Mock MQTT] Error: %v", err)
 			return
@@ -35,7 +35,7 @@ func StartBambuMock(ip string, port int) *BambuMock {
 
 	// Mock FTP (port 21)
 	go func() {
-		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", 21))
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", ip, 21))
 		if err != nil {
 			log.Printf("[Bambu Mock FTP] Error: %v", err)
 			return

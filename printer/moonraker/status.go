@@ -1,10 +1,10 @@
 package moonraker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+
 	"time"
 )
 
@@ -33,16 +33,10 @@ type PrinterInfo struct {
 
 // GetStatus fetches the current printer status from Moonraker
 func GetStatus(printerIP string) (*PrinterStatus, error) {
-	url := fmt.Sprintf("http://%s/printer/objects/query?print_stats&display_status&heater_bed&toolhead", printerIP)
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to printer: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	return GetStatusContext(context.Background(), printerIP)
+}
+func GetStatusContext(ctx context.Context, printerIP string) (*PrinterStatus, error) {
+	body, err := get(ctx, printerIP, "/printer/objects/query?print_stats&display_status&heater_bed&toolhead", 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +70,9 @@ func GetStatus(printerIP string) (*PrinterStatus, error) {
 		return nil, err
 	}
 
+	if result.Result.Status.PrintStats.State == "" {
+		return nil, fmt.Errorf("missing printer state")
+	}
 	status := &PrinterStatus{
 		State:     result.Result.Status.PrintStats.State,
 		Filename:  result.Result.Status.PrintStats.Filename,
@@ -100,16 +97,7 @@ func GetStatus(printerIP string) (*PrinterStatus, error) {
 
 // GetPrinterInfo fetches printer identification information
 func GetPrinterInfo(printerIP string) (*PrinterInfo, error) {
-	url := fmt.Sprintf("http://%s/server/info", printerIP)
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	body, err := get(context.Background(), printerIP, "/server/info", 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -135,16 +123,7 @@ func GetPrinterInfo(printerIP string) (*PrinterInfo, error) {
 
 // GetGCodeFiles lists available G-Code files on the printer
 func GetGCodeFiles(printerIP string) ([]map[string]interface{}, error) {
-	url := fmt.Sprintf("http://%s/server/files/list", printerIP)
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	body, err := get(context.Background(), printerIP, "/server/files/list", 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
